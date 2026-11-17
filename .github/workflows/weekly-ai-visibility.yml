@@ -42,6 +42,8 @@ jobs:
           DATAFORSEO_LOGIN: ${{ secrets.DATAFORSEO_LOGIN }}
           DATAFORSEO_PASSWORD: ${{ secrets.DATAFORSEO_PASSWORD }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          # Optional separate key for sentiment scoring; falls back to OPENAI_API_KEY.
+          OPENAI_SENTIMENT_API_KEY: ${{ secrets.OPENAI_SENTIMENT_API_KEY }}
           CLIENT: ${{ inputs.client }}
           DRY_RUN: ${{ inputs.dry_run }}
           TRIGGER: ${{ github.event_name == 'schedule' && 'scheduled' || 'manual' }}

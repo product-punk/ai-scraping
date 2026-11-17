@@ -8,6 +8,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { type Client, citedIn, namedIn, proseOf, sb, toCitation } from "./lib.ts";
+import { scoreBatch } from "./sentiment.ts";
 
 const { values } = parseArgs({
 	options: {
@@ -124,6 +125,14 @@ async function main() {
 		}
 	}
 	console.log(`Imported batch ${batch.id}: ${runs.size} runs, named in ${named}, cited in ${cited}.`);
+	// The import has already succeeded; a scoring problem must not look like a failed import
+	// (re-running the import would create a duplicate batch).
+	try {
+		const sentFailed = await scoreBatch(client, batch.id);
+		if (sentFailed) console.warn(`  sentiment: ${sentFailed} answer(s) not scored; retry with sentiment.ts --batch ${batch.id}`);
+	} catch (err) {
+		console.warn(`  sentiment skipped: ${err instanceof Error ? err.message : String(err)} (retry with sentiment.ts --batch ${batch.id}; do not re-import)`);
+	}
 }
 
 main().catch((err) => {

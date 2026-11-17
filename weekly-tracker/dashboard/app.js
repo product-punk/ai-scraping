@@ -1,5 +1,5 @@
-// Client AI-visibility dashboard: tabbed (Overview / Prompts / Visibility / Citations /
-// Fan-out / Insights) with a date-range, model, region and prompt filter bar.
+// Client AI-visibility dashboard: tabbed (Overview / Prompts / Visibility / Sentiment /
+// Citations / Fan-out / Insights) with a date-range, model, region and prompt filter bar.
 //
 // Metric definitions match the aeo-data-analysis skill so dashboard and Excel agree:
 //   Visibility      = answers naming the brand / answers (run grain)
@@ -26,6 +26,7 @@ const TABS = [
 	["overview", "Overview", '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>'],
 	["prompts", "Prompts", '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>'],
 	["visibility", "Visibility", '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>'],
+	["sentiment", "Sentiment", '<circle cx="12" cy="12" r="9"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><path d="M9 9h.01M15 9h.01"/>'],
 	["citations", "Citations", '<circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/>'],
 	["fanout", "Fan-out", '<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>'],
 	["insights", "Insights", '<path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"/>'],
@@ -35,7 +36,7 @@ const USER_KEY = "aeo-dash-user";
 // Respect the OS "reduce motion" setting: charts render without their entry animation.
 if (window.Chart && matchMedia("(prefers-reduced-motion: reduce)").matches) Chart.defaults.animation = false;
 
-const S = { tab: "overview", range: "latest", from: null, to: null, model: "chatgpt-scraped", intent: "all", offering: "all", prevLine: false, compareComps: true, category: null };
+const S = { tab: "overview", range: "latest", from: null, to: null, model: "chatgpt-scraped", intent: "all", offering: "all", prevLine: false, compareComps: true, category: null, sentPrompt: null, sentUgc: "all" };
 let DATA = null, SESSION = null;
 const charts = {};
 
@@ -132,7 +133,7 @@ async function rpc(fn, body) {
 }
 
 // ---------- data indexes ----------
-let CLIENT_DOMAIN = "", COMP_DOMAINS = new Map(), CITES_BY_RUN = new Map(), FANOUT_BY_RUN = new Map(), CAT_MAP = new Map(), CAT_ORDER = [];
+let CLIENT_DOMAIN = "", COMP_DOMAINS = new Map(), CITES_BY_RUN = new Map(), FANOUT_BY_RUN = new Map(), SENT_BY_RUN = new Map(), CAT_MAP = new Map(), CAT_ORDER = [];
 function indexData() {
 	CLIENT_DOMAIN = baseDomain(DATA.client.domain);
 	COMP_DOMAINS = new Map();
@@ -140,6 +141,7 @@ function indexData() {
 	CITES_BY_RUN = new Map(); FANOUT_BY_RUN = new Map();
 	for (const c of DATA.citations) (CITES_BY_RUN.get(c.run_id) || CITES_BY_RUN.set(c.run_id, []).get(c.run_id)).push(c);
 	for (const s of DATA.fanout || []) (FANOUT_BY_RUN.get(s.run_id) || FANOUT_BY_RUN.set(s.run_id, []).get(s.run_id)).push(s);
+	SENT_BY_RUN = new Map((DATA.sentiment || []).map((s) => [s.run_id, s]));
 	CAT_MAP = new Map(Object.entries(DATA.client.domain_categories || {}).map(([d, c]) => [baseDomain(d), c]));
 	CAT_ORDER = Array.isArray(DATA.client.category_order) ? DATA.client.category_order : [];
 }
@@ -477,8 +479,7 @@ function tabPrompts(P, cur, prev) {
 	const order = new Map(DATA.client.prompts.map((q, i) => [q, i]));
 	const prompts = [...new Set(cur.map((r) => r.prompt))].sort((a, b) => (order.get(a) ?? 999) - (order.get(b) ?? 999));
 	const engines = S.model === "all" ? Object.keys(SOURCES) : [S.model];
-	const prevBy = new Map(prev.map((r) => [`${r.prompt}|${r.provider}`, r]));
-	const curBy = new Map(cur.map((r) => [`${r.prompt}|${r.provider}`, r]));
+	const prevBy = latestBy(prev), curBy = latestBy(cur);
 	// One offering for every prompt says nothing per row; show it once in the lead instead.
 	const offerings = new Set(prompts.map(offeringOf));
 	const oneOffering = offerings.size === 1 ? [...offerings][0] : null;
@@ -534,6 +535,257 @@ function tabVisibility(P, cur, prev) {
 			<thead><tr><th>Offering</th><th class="num">Prompts</th><th class="num">Visibility</th><th class="num">Cited rate</th><th class="num">Citation share</th><th class="num">SOV</th><th>Top competitor</th></tr></thead><tbody>
 			${offerings.map((o) => `<tr><td>${esc(o.name)}${o.prompts < 3 ? '<span class="tag dir" title="Fewer than 3 prompts">Directional</span>' : ""}</td><td class="num">${o.prompts}</td><td class="num">${pctTxt(o.m.visibility)}</td><td class="num">${pctTxt(o.m.citedRate)}</td><td class="num">${pctTxt(o.m.citationShare)}</td><td class="num">${pctTxt(o.m.sov)}</td><td>${esc(o.top)}</td></tr>`).join("") || `<tr><td colspan="7">${muted("No offerings yet.")}</td></tr>`}
 		</tbody></table></div></div></section>`;
+}
+
+// ---------- sentiment ----------
+// One row per answer (run_sentiment): each tracked brand the answer names gets a tone,
+// per-aspect tones, positioning labels, verbatim quotes (with the sources cited next to
+// them) and short phrases. List rank = the brand's position in the answer's ranked list.
+//   Net sentiment = % of mentions positive − % negative (−100 to +100)
+const UGC = new Set(["reddit.com", "quora.com", "youtube.com", "linkedin.com", "medium.com", "x.com", "twitter.com", "facebook.com", "instagram.com", "tiktok.com", "threads.net", "discord.com", "stackoverflow.com", "stackexchange.com", "glassdoor.com", "glassdoor.co.in", "ambitionbox.com", "trustpilot.com", "g2.com", "capterra.com", "producthunt.com", "indeed.com", "substack.com", "github.com", "careers360.com", "shiksha.com", "coursereport.com", "switchup.org"]);
+const hostOf = (u) => { try { return baseDomain(new URL(u).hostname); } catch { return ""; } };
+const isUgc = (u) => UGC.has(hostOf(u));
+const TONE_ORDER = { negative: 0, neutral: 1, positive: 2 };
+const QUOTE_ORDER = { negative: 0, positive: 1, neutral: 2 };
+const TONE_TEXT = { positive: "Positive", neutral: "Neutral", negative: "Negative" };
+const TONE_PATHS = {
+	positive: '<circle cx="12" cy="12" r="9"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><path d="M9 9.5h.01M15 9.5h.01" stroke-width="3"/>',
+	neutral: '<circle cx="12" cy="12" r="9"/><path d="M8 15h8"/><path d="M9 9.5h.01M15 9.5h.01" stroke-width="3"/>',
+	negative: '<circle cx="12" cy="12" r="9"/><path d="M16 16s-1.5-2-4-2-4 2-4 2"/><path d="M9 9.5h.01M15 9.5h.01" stroke-width="3"/>',
+};
+const toneIcon = (tone, title) => tone ? `<span class="tone ${tone}" title="${esc(title || TONE_TEXT[tone])}" role="img" aria-label="${esc(title || TONE_TEXT[tone])}">${icon(TONE_PATHS[tone])}</span>` : "";
+const fmtNet = (v) => (v == null ? "-" : `${v > 0 ? "+" : ""}${v}`);
+/** prompt|source → that prompt's run from the most recent scrape in the set. */
+function latestBy(runs) {
+	const when = new Map(DATA.batches.map((b) => [b.id, new Date(b.started_at).getTime()]));
+	const out = new Map();
+	for (const r of runs) {
+		const k = `${r.prompt}|${r.provider}`;
+		const have = out.get(k);
+		if (!have || when.get(r.batch_id) > when.get(have.batch_id)) out.set(k, r);
+	}
+	return out;
+}
+
+/** Sentiment for one brand over a set of runs (only runs that have been analysed count). */
+function sentMetrics(runs, name) {
+	const rows = runs.map((r) => ({ r, s: SENT_BY_RUN.get(r.id) })).filter((x) => x.s).map((x) => ({ ...x, b: x.s.brands.find((b) => b.name === name) }));
+	const named = rows.filter((x) => x.b);
+	const count = (t) => named.filter((x) => x.b.tone === t).length;
+	const pos = count("positive"), neu = count("neutral"), neg = count("negative"), n = named.length;
+	const lists = rows.filter((x) => x.s.is_list);
+	const ranked = lists.filter((x) => x.b?.rank);
+	const labels = new Map(), aspects = new Map(), phrases = new Map();
+	for (const { b } of named) {
+		for (const l of b.labels || []) labels.set(l, (labels.get(l) || 0) + 1);
+		for (const a of b.aspects || []) { const e = aspects.get(a.aspect) || { positive: 0, neutral: 0, negative: 0 }; e[a.tone]++; aspects.set(a.aspect, e); }
+		for (const p of b.phrases || []) { const e = phrases.get(p.text) || { n: 0, positive: 0, neutral: 0, negative: 0 }; e.n++; e[p.tone]++; phrases.set(p.text, e); }
+	}
+	return {
+		scored: rows.length, total: runs.length, n, pos, neu, neg,
+		net: n ? Math.round(((pos - neg) / n) * 100) : null,
+		lists: lists.length, listed: ranked.length,
+		avgRank: ranked.length ? ranked.reduce((a, x) => a + x.b.rank, 0) / ranked.length : null,
+		top1: lists.length ? ranked.filter((x) => x.b.rank === 1).length / lists.length : null,
+		top3: lists.length ? ranked.filter((x) => x.b.rank <= 3).length / lists.length : null,
+		labels, aspects, phrases, named,
+	};
+}
+const netOf = (e) => { const n = e.positive + e.neutral + e.negative; return n ? Math.round(((e.positive - e.negative) / n) * 100) : null; };
+/** Majority tone of a phrase's uses; ties read as neutral. */
+const topTone = (e) => (e.positive > e.neutral && e.positive > e.negative ? "positive" : e.negative > e.neutral && e.negative > e.positive ? "negative" : "neutral");
+function split3(pos, neu, neg) {
+	const n = pos + neu + neg || 1;
+	return `<span class="split3" title="${pos} positive · ${neu} neutral · ${neg} negative"><span class="p" style="width:${(pos / n) * 100}%"></span><span class="u" style="width:${(neu / n) * 100}%"></span><span class="n" style="width:${(neg / n) * 100}%"></span></span>`;
+}
+/** Change in a −100..100 or count value; lower-is-better flips the colour (list rank). */
+function deltaNum(cur, prev, { unit = "", lowerBetter = false, digits = 0 } = {}) {
+	if (cur == null || prev == null) return "";
+	const d = Number((cur - prev).toFixed(digits));
+	const good = lowerBetter ? d < 0 : d > 0;
+	const cls = d === 0 ? "flat" : good ? "up" : "down";
+	return `<span class="delta ${cls}">${d > 0 ? "+" : ""}${d}${unit} vs previous</span>`;
+}
+
+/** Where the client sits in one answer: "#2 of 6", "Not in list", "Named, unranked"… */
+function rankText(s, b) {
+	if (!s) return { t: "Not analysed", cls: "" };
+	if (b?.rank) return { t: `#${b.rank} of ${s.list_entries.length}`, cls: b.rank === 1 ? "good" : b.rank <= 3 ? "ok" : "" };
+	if (s.is_list) return { t: b ? "Outside main list" : "Not in list", cls: "bad" };
+	return { t: b ? "Named, unranked" : "Not named", cls: b ? "" : "muted" };
+}
+function sentCell(run) {
+	if (!run) return muted("-");
+	const s = SENT_BY_RUN.get(run.id);
+	const b = s?.brands.find((x) => x.is_client);
+	const rk = rankText(s, b);
+	return `<span class="sentcell">${b ? toneIcon(b.tone) : '<span class="tone none" title="Not named"></span>'}<span class="rankchip ${rk.cls}">${esc(rk.t)}</span></span>`;
+}
+function sentChange(now, before) {
+	if (!now || !before) return muted("-");
+	const sn = SENT_BY_RUN.get(now.id), so = SENT_BY_RUN.get(before.id);
+	if (!sn || !so) return muted("-");
+	const bn = sn.brands.find((x) => x.is_client), bo = so.brands.find((x) => x.is_client);
+	const t = [];
+	if (bn && bo && bn.tone !== bo.tone) t.push(TONE_ORDER[bn.tone] > TONE_ORDER[bo.tone] ? ["good", `Tone ${bo.tone} → ${bn.tone}`] : ["bad", `Tone ${bo.tone} → ${bn.tone}`]);
+	if (bn && !bo) t.push(["good", "Now named"]);
+	if (!bn && bo) t.push(["bad", "No longer named"]);
+	const rn = bn?.rank ?? null, ro = bo?.rank ?? null;
+	if (rn && ro && rn !== ro) t.push(rn < ro ? ["good", `Rank #${ro} → #${rn}`] : ["bad", `Rank #${ro} → #${rn}`]);
+	else if (rn && !ro && so.is_list) t.push(["good", `Entered list at #${rn}`]);
+	else if (rn && !ro) t.push(["good", `Ranked #${rn}`]);
+	else if (!rn && ro) t.push(["bad", `Dropped from list (was #${ro})`]);
+	return t.length ? t.map(([k, l]) => `<span class="chg ${k}">${esc(l)}</span>`).join("") : muted("No change");
+}
+const sourceLinks = (urls) => urls.length
+	? urls.map((u) => `<a class="srclink" href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(hostOf(u) || u)}</a>${isUgc(u) ? '<span class="tag ugc">UGC</span>' : ""}`).join(" ")
+	: muted("No source cited next to this claim");
+
+function tabSentiment(P, curAll, prevAll) {
+	const order = new Map(DATA.client.prompts.map((q, i) => [q, i]));
+	const promptList = [...new Set(curAll.map((r) => r.prompt))].sort((a, b) => (order.get(a) ?? 999) - (order.get(b) ?? 999));
+	if (S.sentPrompt && !promptList.includes(S.sentPrompt)) S.sentPrompt = null;
+	const onPrompt = (r) => !S.sentPrompt || r.prompt === S.sentPrompt;
+	const cur = curAll.filter(onPrompt), prev = prevAll.filter(onPrompt);
+	const me = DATA.client.name;
+	const m = sentMetrics(cur, me), pm = prev.length ? sentMetrics(prev, me) : null;
+	const hasPrev = pm && pm.scored > 0;
+	const controls = `<div class="sent-controls">
+		<label class="selwrap"><span>Prompt</span><select id="sent-prompt"><option value="">All ${promptList.length} prompts in view</option>${promptList.map((q) => `<option value="${esc(q)}" ${S.sentPrompt === q ? "selected" : ""}>${(order.get(q) ?? 0) + 1}. ${esc(q.length > 90 ? `${q.slice(0, 90)}…` : q)}</option>`).join("")}</select></label>
+		<div class="ranges" role="group" aria-label="Sources">${[["all", "All sources"], ["ugc", "UGC only"]].map(([k, v]) => `<button type="button" data-ugc="${k}" class="${(S.sentUgc || "all") === k ? "on" : ""}">${v}</button>`).join("")}</div></div>`;
+	if (!m.scored) {
+		return `<section class="sec"><h2>Sentiment</h2><p class="lead">How AI answers describe you and where you rank in their lists</p>${controls}
+			<div class="card empty">These answers haven't been analysed for sentiment yet. Analysis runs automatically after each scrape.</div></section>`;
+	}
+	const coverage = m.scored < m.total ? `<div class="note">${m.total - m.scored} of ${m.total} answers in this view are still being analysed and aren't counted yet.</div>` : "";
+	const pctN = (x) => (x == null ? "-" : `${pct(x)}<span class="unit">%</span>`);
+
+	// Tiles
+	const tiles = `<div class="grid">
+		<div class="card kpi c3"><h3>Net sentiment</h3><div class="val">${fmtNet(m.net)}</div>${split3(m.pos, m.neu, m.neg)}
+			<div class="note">${m.pos} positive · ${m.neu} neutral · ${m.neg} negative, across ${m.n} answer${m.n === 1 ? "" : "s"} naming you</div>${hasPrev ? deltaNum(m.net, pm.net) : ""}</div>
+		<div class="card kpi c3"><h3>Average list rank</h3><div class="val">${m.avgRank == null ? "-" : `#${m.avgRank.toFixed(1)}`}</div>
+			<div class="note">Listed in ${m.listed} of ${m.lists} ranked list${m.lists === 1 ? "" : "s"}</div>${hasPrev ? deltaNum(m.avgRank, pm.avgRank, { lowerBetter: true, digits: 1 }) : ""}</div>
+		<div class="card kpi c3"><h3>#1 in lists</h3><div class="val">${pctN(m.top1)}</div><div class="bar2"><span style="width:${pct(m.top1) ?? 0}%"></span></div>${hasPrev ? delta(m.top1, pm.top1) : ""}</div>
+		<div class="card kpi c3"><h3>Top 3 in lists</h3><div class="val">${pctN(m.top3)}</div><div class="bar2"><span style="width:${pct(m.top3) ?? 0}%"></span></div>${hasPrev ? delta(m.top3, pm.top3) : ""}</div>
+	</div>${coverage}`;
+
+	// You vs competitors
+	const brands = [{ name: me, me: true }, ...DATA.client.competitors.map((c) => ({ name: c.name, me: false }))]
+		.map((x) => ({ ...x, m: sentMetrics(cur, x.name), pm: hasPrev ? sentMetrics(prev, x.name) : null }))
+		.filter((x) => x.me || x.m.n || x.pm?.n)
+		.sort((a, b) => Number(b.me) - Number(a.me) || b.m.n - a.m.n);
+	const topLabels = (mm, k = 2) => [...mm.labels.entries()].sort((a, b) => b[1] - a[1]).slice(0, k).map(([l]) => `<span class="lbl">${esc(l)}</span>`).join("") || muted("-");
+	const brandTable = `<div class="card"><div class="scroll"><table>
+		<thead><tr><th>Brand</th><th class="num">Answers naming</th><th class="num">Net</th><th>Tone split</th><th class="num">Change</th><th class="num">Avg list rank</th><th class="num">#1 in lists</th><th>Described as</th></tr></thead><tbody>
+		${brands.map((x) => `<tr class="${x.me ? "me" : ""}"><td>${esc(x.name)}${x.me ? '<span class="tag me">You</span>' : ""}</td><td class="num">${x.m.n}</td><td class="num">${fmtNet(x.m.net)}</td><td>${x.m.n ? split3(x.m.pos, x.m.neu, x.m.neg) : muted("-")}</td>
+			<td class="num">${x.pm && x.m.net != null && x.pm.net != null ? deltaNum(x.m.net, x.pm.net).replace(" vs previous", "") : muted("-")}</td>
+			<td class="num">${x.m.avgRank == null ? "-" : `#${x.m.avgRank.toFixed(1)}`}</td><td class="num">${pctTxt(x.m.top1)}</td><td>${topLabels(x.m)}</td></tr>`).join("")}
+		</tbody></table></div>${brands.length === 1 ? `<div class="note">No tracked competitor is named in these answers.</div>` : ""}</div>`;
+
+	// Aspects
+	const asp = [...m.aspects.entries()].map(([a, e]) => ({ a, e, n: e.positive + e.neutral + e.negative, net: netOf(e), p: pm?.aspects.get(a) })).sort((x, y) => y.n - x.n);
+	const aspectCard = `<div class="card c6"><h3>By aspect <small>what the answers comment on about you</small></h3>
+		${asp.length ? `<div class="scroll"><table class="tight"><thead><tr><th>Aspect</th><th class="num">Mentions</th><th>Tone split</th><th class="num">Net</th><th class="num">Change</th></tr></thead><tbody>
+		${asp.map((x) => `<tr><td>${esc(x.a[0].toUpperCase() + x.a.slice(1))}</td><td class="num">${x.n}</td><td>${split3(x.e.positive, x.e.neutral, x.e.negative)}</td><td class="num">${fmtNet(x.net)}</td><td class="num">${x.p ? deltaNum(x.net, netOf(x.p)).replace(" vs previous", "") || muted("-") : muted(hasPrev ? "New" : "-")}</td></tr>`).join("")}
+		</tbody></table></div>` : `<p class="note">No aspect-level comments in these answers.</p>`}</div>`;
+
+	// Positioning labels
+	const lbls = [...m.labels.entries()].sort((a, b) => b[1] - a[1]);
+	const labelCard = `<div class="card c6"><h3>How you're positioned <small>share of answers naming you</small></h3>
+		${lbls.length ? `<ul class="poslist">${lbls.map(([l, n]) => { const p = pm?.labels.get(l) || 0; const d = hasPrev ? n - p : null; return `<li><span class="nm">${esc(l)}</span><span class="minibar"><span style="width:${(n / Math.max(1, m.n)) * 100}%;background:var(--brand)"></span></span><span class="v">${pctTxt(n / Math.max(1, m.n))}</span><span class="dd2">${d == null ? "" : d === 0 ? muted("=") : `<span class="delta ${d > 0 ? "up" : "down"}">${d > 0 ? "+" : ""}${d}</span>`}</span></li>`; }).join("")}</ul>` : `<p class="note">No positioning labels apply yet.</p>`}
+		<div class="note">Affordable, Premium, Expensive and similar labels are given only when an answer clearly supports them.</div></div>`;
+
+	// Phrases (n-grams the answers use about you)
+	const phr = [...m.phrases.entries()].map(([t, e]) => ({ t, e, p: pm?.phrases.get(t)?.n || 0 })).sort((a, b) => b.e.n - a.e.n || TONE_ORDER[topTone(a.e)] - TONE_ORDER[topTone(b.e)]);
+	const phrChange = (x) => (!hasPrev ? "" : !x.p ? '<span class="chg good">New</span>' : x.e.n === x.p ? "" : `<span class="delta ${x.e.n > x.p ? "up" : "down"}">${x.e.n > x.p ? "+" : ""}${x.e.n - x.p}</span>`);
+	const phraseCard = `<div class="card c12"><h3>Phrases used about you <small>most frequent first${hasPrev ? ", change vs previous" : ""}</small></h3>
+		${phr.length ? `<ul class="phrlist">${phr.slice(0, 24).map((x) => `<li>${toneIcon(topTone(x.e))}<span class="t">“${esc(x.t)}”</span><span class="x">${x.e.n > 1 ? `×${x.e.n}` : ""}</span>${phrChange(x)}</li>`).join("")}</ul>
+		${phr.length > 24 ? `<div class="note">+ ${phr.length - 24} phrases used once.</div>` : ""}` : `<p class="note">No descriptive phrases yet.</p>`}</div>`;
+
+	// Evidence: quotes about you + the pages cited next to them
+	const ugcOnly = S.sentUgc === "ugc";
+	const quotes = m.named.flatMap(({ r, b }) => (b.quotes || []).map((q) => ({ ...q, prompt: r.prompt, provider: r.provider })))
+		.filter((q) => !ugcOnly || q.sources.some(isUgc))
+		.sort((a, b) => QUOTE_ORDER[a.tone] - QUOTE_ORDER[b.tone]);
+	const srcMap = new Map();
+	for (const q of m.named.flatMap(({ b }) => b.quotes || [])) {
+		for (const u of q.sources) {
+			const d = hostOf(u);
+			if (!d || (ugcOnly && !isUgc(u))) continue;
+			const e = srcMap.get(d) || { d, positive: 0, neutral: 0, negative: 0, url: u, ugc: isUgc(u) };
+			e[q.tone]++;
+			srcMap.set(d, e);
+		}
+	}
+	const srcRows = [...srcMap.values()].sort((a, b) => b.positive + b.neutral + b.negative - (a.positive + a.neutral + a.negative));
+	const allQuotes = m.named.flatMap(({ b }) => b.quotes || []);
+	const unsourced = allQuotes.filter((q) => !q.sources.length).length;
+	const ugcEmpty = ugcOnly ? `<p class="note">None of the claims about you in this view cite a UGC page (Reddit, Quora, YouTube, review sites). Answers are drawing on publishers and official sites instead.</p>` : "";
+	const qRow = (q) => `<li class="quote ${q.tone}">${toneIcon(q.tone)}<div><q>${esc(q.text)}</q><div class="qmeta">${sourceLinks(q.sources)} ${muted(`· ${esc(SOURCES[q.provider] || q.provider)} · “${esc(q.prompt.length > 60 ? `${q.prompt.slice(0, 60)}…` : q.prompt)}”`)}</div></div></li>`;
+	const evidence = `<div class="grid top">
+		<div class="card c7"><h3>What the answers say about you <small>criticism first, then praise</small></h3>
+			${quotes.length ? `<ul class="quotes">${quotes.slice(0, 6).map(qRow).join("")}</ul>${quotes.length > 6 ? `<details class="ch-more"><summary>Show all ${quotes.length} quotes</summary><ul class="quotes">${quotes.slice(6).map(qRow).join("")}</ul></details>` : ""}` : ugcEmpty || `<p class="note">No quotes in this view.</p>`}</div>
+		<div class="card c5"><h3>Sources behind the claims <small>cited next to them</small></h3>
+			${srcRows.length ? `<div class="scroll"><table class="tight"><thead><tr><th>Source</th><th class="num" title="Positive claims">${toneIcon("positive")}</th><th class="num" title="Neutral claims">${toneIcon("neutral")}</th><th class="num" title="Negative claims">${toneIcon("negative")}</th></tr></thead><tbody>
+			${srcRows.slice(0, 12).map((x) => `<tr><td><a class="srclink" href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">${esc(x.d)}</a>${x.ugc ? '<span class="tag ugc">UGC</span>' : ""}${x.d === CLIENT_DOMAIN ? '<span class="tag me">You</span>' : ""}</td><td class="num">${x.positive}</td><td class="num">${x.neutral}</td><td class="num">${x.negative}</td></tr>`).join("")}
+			</tbody></table></div>` : ugcEmpty || `<p class="note">No cited pages next to claims in this view.</p>`}
+			${!ugcOnly && allQuotes.length ? `<div class="note">${allQuotes.length - unsourced} of ${allQuotes.length} quotes have a source cited next to them. The rest come from list items or tables the answer didn't cite.</div>` : ""}</div>
+	</div>`;
+
+	// Per-prompt table
+	const engines = S.model === "all" ? Object.keys(SOURCES) : [S.model];
+	const curBy = latestBy(cur), prevBy = latestBy(prev);
+	const promptRows = (S.sentPrompt ? [S.sentPrompt] : promptList).map((q) => {
+		const lbl = new Map();
+		for (const e of engines) { const b = SENT_BY_RUN.get(curBy.get(`${q}|${e}`)?.id)?.brands.find((x) => x.is_client); for (const l of b?.labels || []) lbl.set(l, (lbl.get(l) || 0) + 1); }
+		const intent = intentOf(q);
+		return `<tr class="click sentrow" tabindex="0" data-prompt="${esc(q)}"><td class="num">${(order.get(q) ?? 0) + 1}</td><td>${esc(q)}${intent ? ` <span class="tag">${esc(intent)}</span>` : ""}</td>
+			${engines.map((e) => `<td>${sentCell(curBy.get(`${q}|${e}`))}</td>${prev.length ? `<td>${sentChange(curBy.get(`${q}|${e}`), prevBy.get(`${q}|${e}`))}</td>` : ""}`).join("")}
+			<td>${[...lbl.keys()].slice(0, 2).map((l) => `<span class="lbl">${esc(l)}</span>`).join("") || muted("-")}</td></tr>`;
+	}).join("");
+	const promptTable = `<div class="card"><div class="scroll"><table>
+		<thead><tr><th class="num">#</th><th>Prompt</th>${engines.map((e) => `<th data-label="${esc(SOURCES[e])}">${esc(SOURCES[e])}</th>${prev.length ? `<th data-label="Change ${esc(SOURCES[e])}">Change</th>` : ""}`).join("")}<th>Described as</th></tr></thead>
+		<tbody>${promptRows || `<tr><td colspan="8">${muted("No prompts match these filters.")}</td></tr>`}</tbody></table></div>
+		<div class="note">${toneIcon("positive")} positive ${toneIcon("neutral")} neutral ${toneIcon("negative")} negative tone toward you. "#2 of 6" is your position in the answer's ranked list. Click a row for the quotes, sources and full list.</div></div>`;
+
+	return `<section class="sec"><h2>Sentiment</h2><p class="lead">How AI answers describe you, and where you rank when they list options${S.sentPrompt ? " · one prompt" : ""}</p>${controls}${tiles}</section>
+		<section class="sec"><h2>Sentiment over time</h2><p class="lead">Net sentiment toward you and your average list rank, per scrape</p>
+			<div class="card"><div class="chartbox"><canvas id="ch-sent" role="img" aria-label="Net sentiment and list rank over time"></canvas></div>${trendNote(P)}</div></section>
+		<section class="sec"><h2>You vs competitors</h2><p class="lead">Tone and list position for every tracked brand the answers name</p>${brandTable}</section>
+		<section class="sec"><h2>Positioning</h2><p class="lead">The labels, aspects and words the answers attach to you</p>
+			<div class="grid top">${labelCard}${aspectCard}${phraseCard}</div></section>
+		<section class="sec"><h2>Evidence</h2><p class="lead">The sentences behind the sentiment, and the pages cited next to them${ugcOnly ? " · UGC only" : ""}</p>${evidence}</section>
+		<section class="sec"><h2>By prompt</h2><p class="lead">Your tone and list position in each answer${prev.length ? ", with what changed since the previous scrape" : ""}</p>${promptTable}</section>`;
+}
+
+/** Sentiment detail for one prompt: per source, the ranked list, each brand's tone, labels, quotes. */
+function openSentiment(prompt, runs) {
+	const matches = runs.filter((r) => r.prompt === prompt);
+	document.getElementById("d-title").textContent = prompt;
+	const body = document.getElementById("d-body");
+	body.innerHTML = matches.map((r) => {
+		const s = SENT_BY_RUN.get(r.id);
+		const when = (DATA.batches.find((b) => b.id === r.batch_id) || {}).started_at;
+		const head = `<h4>${esc(SOURCES[r.provider] || r.provider)} ${muted(when ? `· ${fmtDate(when)}` : "")}</h4>`;
+		if (!s) return `${head}<p>${muted("Not analysed yet.")}</p><hr>`;
+		const compNames = new Set(DATA.client.competitors.map((c) => c.name));
+		const list = s.is_list ? `<div class="sd-list"><b>Ranked list in this answer</b><ol>${s.list_entries.map((e, i) => {
+			const who = s.brands.find((b) => b.rank === i + 1);
+			return `<li class="${who?.is_client ? "me" : ""}">${esc(e.replace(/^\d+[.)]\s+/, ""))}${who ? (who.is_client ? '<span class="tag me">You</span>' : compNames.has(who.name) ? '<span class="tag">Competitor</span>' : "") : ""}</li>`;
+		}).join("")}</ol></div>` : `<p class="note">This answer isn't a ranked list.</p>`;
+		const brands = s.brands.length ? s.brands.slice().sort((a, b) => Number(b.is_client) - Number(a.is_client)).map((b) => `<div class="sd-brand ${b.is_client ? "me" : ""}">
+			<div class="sd-head">${toneIcon(b.tone)}<b>${esc(b.name)}</b>${b.is_client ? '<span class="tag me">You</span>' : ""}<span class="rankchip">${esc(rankText(s, b).t)}</span></div>
+			${(b.labels || []).length || (b.aspects || []).length ? `<div class="sd-tags">${(b.labels || []).map((l) => `<span class="lbl">${esc(l)}</span>`).join("")}${(b.aspects || []).map((a) => `<span class="asp ${a.tone}">${esc(a.aspect)}: ${esc(a.tone)}</span>`).join("")}</div>` : ""}
+			${(b.quotes || []).length ? `<ul class="quotes">${b.quotes.map((q) => `<li class="quote ${q.tone}">${toneIcon(q.tone)}<div><q>${esc(q.text)}</q><div class="qmeta">${sourceLinks(q.sources)}</div></div></li>`).join("")}</ul>` : ""}
+			${(b.phrases || []).length ? `<div class="sd-phr">${b.phrases.map((p) => `<span class="phr ${p.tone}">“${esc(p.text)}”</span>`).join("")}</div>` : ""}</div>`).join("")
+			: `<p>${muted(`No tracked brand is named in this answer.`)}</p>`;
+		return `${head}${list}${brands}<hr>`;
+	}).join("") + `<button type="button" class="btn" id="sd-full">Read the full answer${matches.length > 1 ? "s" : ""}</button>`;
+	document.getElementById("sd-full")?.addEventListener("click", () => openPrompt(prompt, runs));
+	const dlg = document.getElementById("detail");
+	if (!dlg.open) dlg.showModal();
+	dlg.scrollTop = 0;
 }
 
 // Citations-tab state kept between in-place category selections (no full re-render).
@@ -745,6 +997,8 @@ const DEFINITIONS = [
 	["Fan-out referral", "Search results the AI found and then cited (Live ChatGPT only)."],
 	["Commercial prompts", "Buying questions that don't name you. Branded ones are reported separately."],
 	["Live ChatGPT / OpenAI API", "chatgpt.com with web search from your country / the model answering directly."],
+	["Net sentiment", "Positive minus negative mentions of you, as a share of answers naming you (−100 to +100)."],
+	["List rank", "Your position when an answer ranks options, e.g. #2 of 6. Averages use only lists you're in."],
 	["Directional", "Fewer than 3 prompts: a signal, not a verdict."],
 ];
 const foot = () => `<section class="foot"><h3>How these numbers work</h3>
@@ -815,6 +1069,7 @@ function renderApp() {
 	if (!cur.length) body = `<div class="card empty">No answers match this period and filters. Try "All time" or another model.</div>`;
 	else if (S.tab === "prompts") body = tabPrompts(P, cur, prev);
 	else if (S.tab === "visibility") body = tabVisibility(P, cur, prev);
+	else if (S.tab === "sentiment") body = tabSentiment(P, cur, prev);
 	else if (S.tab === "citations") body = tabCitations(P, cur, prev);
 	else if (S.tab === "fanout") body = tabFanout(P, cur);
 	else if (S.tab === "insights") body = tabInsights(P);
@@ -856,6 +1111,13 @@ function bind(P) {
 	bindCatRows();
 	document.getElementById("clear-cat")?.addEventListener("click", () => selectCategory(null));
 	document.getElementById("toggle-domains")?.addEventListener("click", () => { S.allDomains = !S.allDomains; refreshLists(); });
+	document.getElementById("sent-prompt")?.addEventListener("change", (e) => { S.sentPrompt = e.target.value || null; renderApp(); });
+	$("[data-ugc]").forEach((b) => b.addEventListener("click", () => { S.sentUgc = b.dataset.ugc; renderApp(); }));
+	$("tr.sentrow").forEach((tr) => {
+		const open = () => openSentiment(tr.dataset.prompt, runsOf(P.cur));
+		tr.addEventListener("click", open);
+		tr.addEventListener("keydown", (e) => { if (e.key === "Enter") open(); });
+	});
 	$("tr.prompt").forEach((tr) => {
 		const open = () => openPrompt(tr.dataset.prompt, runsOf(P.cur));
 		tr.addEventListener("click", open);
@@ -907,7 +1169,7 @@ const pointLabels = {
 			const meta = chart.getDatasetMeta(i);
 			if (meta.hidden || ds.data[0] == null) return null;
 			const pt = meta.data[0];
-			return { x: pt.x + 14, y: pt.y, text: `${ds.label} ${ds.data[0]}%`, color: typeof ds.borderColor === "string" ? ds.borderColor : css("--ink") };
+			return { x: pt.x + 14, y: pt.y, text: `${ds.label} ${ds.$fmt ? ds.$fmt(ds.data[0]) : `${ds.data[0]}%`}`, color: typeof ds.borderColor === "string" ? ds.borderColor : css("--ink") };
 		}).filter(Boolean).sort((p, q) => p.y - q.y);
 		// Stack labels that would collide (same or close values) 16px apart.
 		for (let i = 1; i < items.length; i++) if (items[i].y - items[i - 1].y < 16) items[i].y = items[i - 1].y + 16;
@@ -953,6 +1215,26 @@ function drawCharts(P, cur, prev) {
 		];
 		charts.vis2 = new Chart(vis2, { type: "line", data: { labels, datasets: ds2 }, options: singlePoint(baseOpts(), ds2, labels.length), plugins: [pointLabels] });
 	}
+	const sent = document.getElementById("ch-sent");
+	if (sent) {
+		const onPrompt = (rs) => (S.sentPrompt ? rs.filter((r) => r.prompt === S.sentPrompt) : rs);
+		const perS = (name, f) => trend.map((b) => { const sm = sentMetrics(onPrompt(runsOf([b])), name); return sm.scored ? f(sm) : null; });
+		const fmtRank = (v) => (v == null ? "-" : `#${v}`);
+		const dsS = [
+			{ label: "Net sentiment", data: perS(DATA.client.name, (sm) => sm.net), borderColor: brand, backgroundColor: area(brand), fill: "origin", borderWidth: 3, tension: 0.35, pointRadius: 4, pointBackgroundColor: brand, yAxisID: "y", $fmt: fmtNet },
+			{ label: "Average list rank", data: perS(DATA.client.name, (sm) => (sm.avgRank == null ? null : Number(sm.avgRank.toFixed(1)))), borderColor: css("--amber"), backgroundColor: css("--amber"), borderDash: [6, 4], borderWidth: 2, tension: 0.35, pointRadius: 3, pointStyle: "triangle", yAxisID: "y1", $fmt: fmtRank },
+		];
+		if (S.compareComps) {
+			DATA.client.competitors.map((c) => ({ name: c.name, n: sentMetrics(onPrompt(cur), c.name).n })).filter((c) => c.n).sort((a, b) => b.n - a.n).slice(0, 3)
+				.forEach((c, i) => dsS.push({ label: `${c.name} net`, data: perS(c.name, (sm) => sm.net), borderColor: greys[i], backgroundColor: greys[i], borderDash: [2, 3], borderWidth: 1.5, tension: 0.35, pointRadius: 2, pointStyle: ["rectRot", "triangle", "rect"][i], yAxisID: "y", $fmt: fmtNet }));
+		}
+		const o = baseOpts();
+		o.scales.y = { ...o.scales.y, min: -100, max: 100, ticks: { ...o.scales.y.ticks, callback: (v) => fmtNet(v) } };
+		const maxList = Math.max(5, ...dsS[1].data.filter((v) => v != null).map((v) => Math.ceil(v) + 1));
+		o.scales.y1 = { position: "right", reverse: true, min: 1, max: maxList, border: { display: false }, grid: { display: false }, ticks: { color: css("--muted"), precision: 0, callback: (v) => `#${v}`, font: { family: "JetBrains Mono" } }, title: { display: true, text: "List rank (1 = top)", color: css("--muted") } };
+		o.plugins.tooltip.callbacks.label = (c) => `${c.dataset.label}: ${c.dataset.$fmt(c.parsed.y)}`;
+		charts.sent = new Chart(sent, { type: "line", data: { labels, datasets: dsS }, options: singlePoint(o, dsS, labels.length), plugins: [pointLabels] });
+	}
 	const cat = document.getElementById("ch-cat");
 	if (cat) {
 		const cites = cur.flatMap((r) => CITES_BY_RUN.get(r.id) || []);
@@ -989,7 +1271,8 @@ async function openPrompt(prompt, runs) {
 	document.getElementById("d-title").textContent = prompt;
 	const body = document.getElementById("d-body");
 	body.innerHTML = "Loading…";
-	document.getElementById("detail").showModal();
+	const dlg = document.getElementById("detail");
+	if (!dlg.open) dlg.showModal();
 	try {
 		const parts = await Promise.all(matches.map(async (r) => {
 			const d = await rpc("client_run_detail", { p_session: SESSION, p_run_id: r.id });
@@ -1077,7 +1360,7 @@ async function load(session) {
 // ---------- auto-refresh ----------
 // New scrapes land in Supabase without a deploy; an open tab picks them up when it
 // regains focus or every 10 minutes while visible, keeping tab, filters and sorting.
-const dataSignature = (d) => `${(d.batches || []).map((b) => b.id).join(",")}|${(d.runs || []).length}|${(d.insights || []).length}|${JSON.stringify(d.client?.weekly || {})}`;
+const dataSignature = (d) => `${(d.batches || []).map((b) => b.id).join(",")}|${(d.runs || []).length}|${(d.insights || []).length}|${JSON.stringify(d.sentiment || []).length}|${JSON.stringify(d.client?.weekly || {})}`;
 let lastRefresh = 0;
 async function refreshData() {
 	if (!SESSION || !DATA || document.hidden || Date.now() - lastRefresh < 30000) return;

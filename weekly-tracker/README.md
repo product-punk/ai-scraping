@@ -32,6 +32,7 @@ GitHub Actions (Mon 06:00 UTC) ─► scripts/run-weekly.ts ─► Supabase ─�
 - `batches` has one row per scrape of one client, such as each Monday. The dashboard compares the latest batch with the one before it.
 - `runs` has one row per prompt × engine. It stores `brand_mentioned` (the name appears in the answer text), `brand_cited` (the client's site is a source), the competitor equivalents, and the full answer.
 - `citations` and `search_results` hold sources and fan-out pages per run.
+- `run_sentiment` has one row per answer, written by `scripts/sentiment.ts` (gpt-5-mini) right after each scrape or import. For every tracked brand the answer names, it stores the tone (positive, neutral or negative), per-aspect tones, positioning labels (a core set plus `clients.profile.sentiment_labels`), verbatim quotes with the sources cited next to them, and short phrases. It also stores the brand's rank when the answer is a ranked list. The dashboard's Sentiment tab reads it.
 - `insights` has one row per analysed batch, written by the `aeo-data-analysis` skill through `/weekly-tracker insights <slug>`. It stores a headline, summary, metrics, findings, actions, competitor notes and outreach targets. `clients.profile` and `clients.prompt_tags` hold the skill's setup answers (business type, offerings, brand colours, each prompt's offering and intent) so the weekly analysis only asks you to confirm them.
 
 Weekly loop: GitHub Actions scrapes on Monday, then you run `/weekly-tracker insights <slug>`, which exports, analyses, saves to Supabase, and updates the dashboard.

@@ -1,6 +1,6 @@
 ---
 description: Weekly AI-visibility tracker: add/update a client, manage dashboard logins, run a scrape now, schedule switches, insights (Supabase + Netlify; separate from the ad-hoc skills)
-argument-hint: [add <client details> | user add|reset|remove|list | run [slug] | insights <slug> | schedule status|on|off | weekly <slug> on|off | import | list]
+argument-hint: [add <client details> | user add|reset|remove|list | run [slug] | sentiment <slug> | insights <slug> | schedule status|on|off | weekly <slug> on|off | import | list]
 ---
 
 Manage the **weekly tracker** in `weekly-tracker/` (repo root). It is deliberately separate from the ad-hoc skills (`/adhoc-chatgpt`, `/adhoc-google-ai-overview`): never edit or call `elmo/packages/lib/scripts/run-scrape.ts` from here, and never write tracker data to the local Elmo Postgres.
@@ -21,7 +21,7 @@ User input: $ARGUMENTS
 2. Write `weekly-tracker/clients/<slug>.json` (shape: `weekly-tracker/clients/example.json`). Slug = lowercase-hyphenated brand name. For competitor `aliases`, only add names specific enough not to match ordinary words (e.g. "Progressive Insurance", not "Progressive").
 3. Save it: `node weekly-tracker/scripts/client.ts upsert weekly-tracker/clients/<slug>.json`. A new client automatically gets a dashboard login (username = slug, random 16-char password, printed once; only a bcrypt hash is stored). Give the user the URL, username and password, and suggest sending the password separately. Its weekly switch starts **off**.
 4. Brand the dashboard: `node weekly-tracker/scripts/brand.ts --client <slug> --dry-run`, then without `--dry-run`. It scrapes the site's icon (stored in Supabase Storage) and colours (stored in `profile.branding`). Download the icon URL it reports and look at it, and tell the user the hex codes picked. If the icon is wrong or the colours look off (or the site blocks scraping), re-run with `--icon <url>` or `--icon-file <path>` (e.g. a square crop of the site's SVG logo when the only icon is tiny) and/or `--primary "#hex" --accent "#hex"`.
-5. Tell the user the weekly cost: prompts × (~$0.004 ChatGPT + ~$0.01 OpenAI if enabled) per Monday.
+5. Tell the user the weekly cost: prompts × (~$0.004 ChatGPT + ~$0.01 OpenAI if enabled) + answers × ~$0.003 sentiment, per Monday.
 
 ## run — scrape now instead of waiting for Monday
 
@@ -29,6 +29,14 @@ User input: $ARGUMENTS
 - Run in the cloud (preferred, same as Monday): `gh workflow run weekly-ai-visibility.yml -f client=<slug>` (blank = all). Then `gh run watch` or `gh run list --workflow weekly-ai-visibility.yml -L 1`.
 - Or run locally: `node weekly-tracker/scripts/run-weekly.ts [--client <slug>]`.
 - A manual run creates its own batch; the dashboard compares each batch with the one before it. Avoid several runs in the same week unless the user wants that.
+
+## sentiment: tone, positioning and list rank (the dashboard's Sentiment tab)
+
+Scored automatically after every scrape (`run-weekly.ts`) and import (`import-adhoc.ts`): one gpt-5-mini call per answer, about $0.003 each, stored in `run_sentiment`. It uses `OPENAI_SENTIMENT_API_KEY`, falling back to `OPENAI_API_KEY`.
+
+- Re-score or backfill: `node weekly-tracker/scripts/sentiment.ts --client <slug> [--all] [--force] [--dry-run]` (latest batch by default; `--all` = every batch not yet scored; `--force` re-scores). One batch: `--batch <uuid>`. Dry-run first and confirm if it's more than about $1.
+- Extra positioning labels for a client's vertical go in `profile.sentiment_labels` in its JSON (e.g. "Placement-focused", "Fast claims"), then `client.ts upsert`. Re-score with `--all --force` so the new labels apply to past weeks too.
+- List rank is the brand's position in the answer's ranked list ("#2 of 6"). Quotes are verbatim, and quotes not found in the answer are dropped. Sources are the links cited next to each claim.
 
 ## insights — weekly analysis with aeo-data-analysis → dashboard
 

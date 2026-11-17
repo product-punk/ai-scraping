@@ -15,6 +15,7 @@ import {
 	sb,
 	scrapeChatGpt,
 } from "./lib.ts";
+import { scoreBatch } from "./sentiment.ts";
 
 const { values } = parseArgs({
 	options: {
@@ -24,7 +25,7 @@ const { values } = parseArgs({
 	},
 });
 
-const COST = { "chatgpt-scraped": 0.004, "openai-api": 0.01 };
+const COST = { "chatgpt-scraped": 0.004, "openai-api": 0.01, sentiment: 0.003 };
 
 async function withRetry<T>(fn: () => Promise<T>): Promise<T> {
 	try {
@@ -101,6 +102,14 @@ async function runClient(client: Client, trigger: string): Promise<number> {
 		{ finished_at: new Date().toISOString(), runs_failed: failed },
 		"return=minimal",
 	);
+	// Sentiment for the new answers (gpt-5-mini). A failure here keeps the scrape;
+	// re-run with: node weekly-tracker/scripts/sentiment.ts --batch <id>
+	try {
+		const sentFailed = await scoreBatch(client, batch.id);
+		if (sentFailed) console.warn(`  sentiment: ${sentFailed} answer(s) not scored; retry with sentiment.ts --batch ${batch.id}`);
+	} catch (err) {
+		console.warn(`  sentiment skipped: ${err instanceof Error ? err.message : String(err)} (retry with sentiment.ts --batch ${batch.id})`);
+	}
 	return failed;
 }
 
@@ -129,7 +138,8 @@ async function main() {
 
 	let cost = 0;
 	for (const c of clients) {
-		cost += c.prompts.length * (COST["chatgpt-scraped"] + (c.include_openai ? COST["openai-api"] : 0));
+		const answers = c.prompts.length * (c.include_openai ? 2 : 1);
+		cost += c.prompts.length * (COST["chatgpt-scraped"] + (c.include_openai ? COST["openai-api"] : 0)) + answers * COST.sentiment;
 	}
 	console.log(`Clients: ${clients.map((c) => `${c.slug} (${c.prompts.length} prompts)`).join(", ")}`);
 	console.log(`Estimated cost: ~$${cost.toFixed(2)}`);
