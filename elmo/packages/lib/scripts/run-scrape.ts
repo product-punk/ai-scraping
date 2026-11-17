@@ -1,7 +1,8 @@
 /**
  * Ad-hoc scrape runner: run one or more prompts against one or more providers,
  * persist each result to the local DB exactly as the worker does (prompt_runs +
- * citations), and write a combined CSV snapshot. Brand/prompt/competitors are
+ * citations), and write a combined CSV snapshot plus a combined .xlsx workbook
+ * (same data, "Results" + "Search Results" sheets). Brand/prompt/competitors are
  * upserted so repeated runs accumulate history under the same brand — which is
  * what makes the eventual handoff to the always-on worker seamless.
  *
@@ -18,6 +19,7 @@ import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import ExcelJS from "exceljs";
 import type { Provider } from "../src/providers";
 
 // Load env before importing anything that reads DATABASE_URL at module load.
@@ -344,6 +346,52 @@ function searchResultRows(promptValue: string, target: Target, result: ScrapeRes
 	});
 }
 
+// Display name per `provider` value, and the tab order when all are present.
+const PROVIDER_SHEET_NAMES: [string, string][] = [
+	["openai-api", "OpenAI"],
+	["dataforseo", "DataForSEO"],
+];
+
+// Excel holds at most 32,767 characters per cell; longer text makes it "repair" the file.
+const XLSX_CELL_MAX = 32767;
+const TRUNCATED = " … [truncated; full text in the CSV]";
+const fitCell = (v: string) =>
+	v.length > XLSX_CELL_MAX ? v.slice(0, XLSX_CELL_MAX - TRUNCATED.length) + TRUNCATED : v;
+
+function addHeaderedSheet(workbook: ExcelJS.Workbook, name: string, header: string[], rows: string[][]): void {
+	const sheet = workbook.addWorksheet(name);
+	sheet.addRow(header);
+	for (const row of rows) sheet.addRow(row.map(fitCell));
+	sheet.getRow(1).font = { bold: true };
+	sheet.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: header.length } };
+}
+
+/**
+ * Combined workbook, split for readability the way we review it by hand: a
+ * "Fan-Out (queries & URLs)" sheet (the search-results CSV data), then one
+ * sheet per provider, in PROVIDER_SHEET_NAMES order ("OpenAI" for openai-api,
+ * "DataForSEO" for dataforseo), with that provider's result rows. Each is only
+ * added when it has rows, so a DataForSEO-only run doesn't get a blank OpenAI
+ * tab. When nothing has rows (every run failed) a header-only "Results" sheet
+ * is written instead, because Excel won't open a workbook with no sheets.
+ */
+async function writeWorkbook(xlsxPath: string, resultRows: string[][], searchRows: string[][]): Promise<void> {
+	const workbook = new ExcelJS.Workbook();
+
+	if (searchRows.length > 0) {
+		addHeaderedSheet(workbook, "Fan-Out (queries & URLs)", SEARCH_RESULTS_HEADER, searchRows);
+	}
+
+	const providerIndex = CSV_HEADER.indexOf("provider");
+	for (const [providerKey, sheetName] of PROVIDER_SHEET_NAMES) {
+		const rows = resultRows.filter((row) => row[providerIndex] === providerKey);
+		if (rows.length > 0) addHeaderedSheet(workbook, sheetName, CSV_HEADER, rows);
+	}
+	if (workbook.worksheets.length === 0) addHeaderedSheet(workbook, "Results", CSV_HEADER, []);
+
+	await workbook.xlsx.writeFile(xlsxPath);
+}
+
 /** Scrape one prompt with one target, persist run + citations, return CSV rows + a summary line. */
 async function runTarget(
 	deps: Deps,
@@ -442,6 +490,22 @@ async function main() {
 		}
 	}
 
+	const outputs = await writeOutputs(cfg, csvRows, searchRows);
+
+	console.log(`\n===== Summary (brand ${cfg.brandId}) =====`);
+	for (const line of summaries) console.log(`  ${line}`);
+	console.log(`CSV: ${outputs.csvPath}`);
+	if (outputs.searchCsvPath) console.log(`Search results CSV: ${outputs.searchCsvPath}`);
+	if (outputs.xlsxError) {
+		console.error(
+			`Excel NOT written (${outputs.xlsxPath}): ${outputs.xlsxError}. Close the file if it's open and re-export from the CSV.`,
+		);
+	} else console.log(`Excel (combined): ${outputs.xlsxPath}`);
+	if (failures > 0) console.error(`\n${failures}/${total} run(s) failed.`);
+	process.exit(failures > 0 || outputs.xlsxError ? 1 : 0);
+}
+
+async function writeOutputs(cfg: Config, csvRows: string[][], searchRows: string[][]) {
 	const csvPath = cfg.csv ?? path.resolve(process.cwd(), `scrape-${slugify(cfg.brandName)}-${Date.now()}.csv`);
 	writeFileSync(csvPath, `${[CSV_HEADER, ...csvRows].map((r) => r.map(csvCell).join(",")).join("\n")}\n`);
 
@@ -455,15 +519,16 @@ async function main() {
 		);
 	}
 
-	console.log(`\n===== Summary (brand ${cfg.brandId}) =====`);
-	for (const line of summaries) console.log(`  ${line}`);
-	console.log(`CSV: ${csvPath}`);
-	if (searchCsvPath) console.log(`Search results CSV: ${searchCsvPath}`);
-	if (failures > 0) {
-		console.error(`\n${failures}/${total} run(s) failed.`);
-		process.exit(1);
+	// A failed workbook write (e.g. the old file is open in Excel) must not skip the
+	// summary or the failure exit code; the CSVs above already hold the data.
+	const xlsxPath = `${csvPath.replace(/\.csv$/i, "")}.xlsx`;
+	let xlsxError: string | undefined;
+	try {
+		await writeWorkbook(xlsxPath, csvRows, searchRows);
+	} catch (err) {
+		xlsxError = err instanceof Error ? err.message : String(err);
 	}
-	process.exit(0);
+	return { csvPath, searchCsvPath, xlsxPath, xlsxError };
 }
 
 main().catch((e) => {

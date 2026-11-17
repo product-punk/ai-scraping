@@ -58,6 +58,7 @@
 		"better-auth": "^1.7.4",
 		"dataforseo-client": "^2.1.5",
 		"drizzle-orm": "^0.45.2",
+		"exceljs": "^4.4.0",
 		"jose": "6.2.12",
 		"linkedom": "^0.18.13",
 		"olostep": "^1.2.2",
