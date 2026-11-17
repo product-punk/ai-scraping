@@ -737,11 +737,12 @@ function tabSentiment(P, curAll, prevAll) {
 	const engines = S.model === "all" ? Object.keys(SOURCES) : [S.model];
 	const curBy = latestBy(cur), prevBy = latestBy(prev);
 	const promptRows = (S.sentPrompt ? [S.sentPrompt] : promptList).map((q) => {
+		const cells = engines.map((e) => ({ now: curBy.get(`${q}|${e}`), before: prevBy.get(`${q}|${e}`) }));
 		const lbl = new Map();
-		for (const e of engines) { const b = SENT_BY_RUN.get(curBy.get(`${q}|${e}`)?.id)?.brands.find((x) => x.is_client); for (const l of b?.labels || []) lbl.set(l, (lbl.get(l) || 0) + 1); }
+		for (const { now } of cells) { const b = SENT_BY_RUN.get(now?.id)?.brands.find((x) => x.is_client); for (const l of b?.labels || []) lbl.set(l, (lbl.get(l) || 0) + 1); }
 		const intent = intentOf(q);
 		return `<tr class="click sentrow" tabindex="0" data-prompt="${esc(q)}"><td class="num">${(order.get(q) ?? 0) + 1}</td><td>${esc(q)}${intent ? ` <span class="tag">${esc(intent)}</span>` : ""}</td>
-			${engines.map((e) => `<td>${sentCell(curBy.get(`${q}|${e}`))}</td>${prev.length ? `<td>${sentChange(curBy.get(`${q}|${e}`), prevBy.get(`${q}|${e}`))}</td>` : ""}`).join("")}
+			${cells.map(({ now, before }) => `<td>${sentCell(now)}</td>${prev.length ? `<td>${sentChange(now, before)}</td>` : ""}`).join("")}
 			<td>${[...lbl.keys()].slice(0, 2).map((l) => `<span class="lbl">${esc(l)}</span>`).join("") || muted("-")}</td></tr>`;
 	}).join("");
 	const promptTable = `<div class="card"><div class="scroll"><table>
