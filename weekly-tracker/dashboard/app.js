@@ -22,7 +22,7 @@ const MODEL_HINTS = {
 };
 const CARET = '<svg class="caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
 const RANGES = [["latest", "Latest scrape"], ["30", "Last 30 days"], ["90", "Last 90 days"], ["all", "All time"]];
-const REGIONS = { 2840: "United States", 2356: "India", 2826: "United Kingdom", 2124: "Canada", 2036: "Australia", 2276: "Germany", 2250: "France", 2724: "Spain" };
+const REGIONS = { 2840: "United States", 2356: "India", 2826: "United Kingdom", 2124: "Canada", 2036: "Australia", 2276: "Germany", 2250: "France", 2724: "Spain", 2372: "Ireland" };
 const TABS = [
 	["overview", "Overview", '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>'],
 	["prompts", "Prompts", '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>'],

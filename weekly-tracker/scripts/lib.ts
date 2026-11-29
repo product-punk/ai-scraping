@@ -226,13 +226,15 @@ export function proseOf(text: string): string {
 	return text
 		.replace(/\]\([^)]*\)/g, "]")
 		.replace(/https?:\/\/\S+/g, " ")
+		.replace(/[‘’ʼ`]/g, "'")
 		.toLowerCase();
 }
 
 /** Word-bounded, case-insensitive name match ("HUB International" won't match "hubinternational.com"). */
 export function namedIn(prose: string, names: string[]): boolean {
 	return names.some((n) => {
-		const name = n.trim().toLowerCase();
+		// Curly and straight apostrophes match each other (O’Driscoll = O'Driscoll).
+		const name = n.trim().toLowerCase().replace(/[‘’ʼ`]/g, "'");
 		return name && new RegExp(`(^|[^a-z0-9])${escapeRegex(name)}($|[^a-z0-9])`).test(prose);
 	});
 }
