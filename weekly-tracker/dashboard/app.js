@@ -309,8 +309,12 @@ function kpi(label, value, prev, note, cls = "c3") {
 	return `<div class="card kpi ${cls}"><h3>${esc(label)}</h3><div class="val">${v ?? "-"}<span class="unit">%</span></div>
 		<div class="bar2"><span style="width:${v ?? 0}%"></span></div>${delta(value, prev)}${note ? `<div class="note">${esc(note)}</div>` : ""}</div>`;
 }
+// Named / cited flags: a hit is a solid brand-coloured chip with a tick; a miss says
+// "Not named" / "Not cited" in a faint dashed outline, so the two read apart at a glance.
+const TICK = icon('<path d="M20 6 9 17l-5-5"/>');
+const flag = (on, yes, no) => `<span class="flag ${on ? "on" : "off"}">${on ? TICK : ""}${on ? yes : no}</span>`;
 const pill = (run) => run
-	? `<span class="pill"><span class="${run.brand_mentioned ? "yes" : ""}">NAMED</span><span class="${run.brand_cited ? "yes" : ""}">CITED</span></span>`
+	? `<span class="pill">${flag(run.brand_mentioned, "Named", "Not named")}${flag(run.brand_cited, "Cited", "Not cited")}</span>`
 	: muted("-");
 function favicon(name, domain, me) {
 	const b = DATA.client.branding || {};

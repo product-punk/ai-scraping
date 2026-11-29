@@ -244,9 +244,12 @@ tr.sel td { background: var(--chip); }
 .tag { display: inline-block; font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); margin-left: 8px; white-space: nowrap; }
 .tag.me { border-color: var(--brand); color: var(--brand); }
 .tag.p1 { border-color: var(--bad); color: var(--bad); } .tag.p2, .tag.dir { border-color: var(--amber); color: var(--amber); }
-.pill { display: inline-flex; gap: 4px; }
-.pill span { font: 600 11px var(--mono); padding: 2px 6px; border-radius: 4px; background: var(--line); color: var(--muted); }
-.pill span.yes { background: var(--brand-soft); color: var(--brand); }
+.pill { display: inline-flex; flex-wrap: nowrap; gap: 6px; }
+.flag { display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; border-radius: 999px; border: 1px solid transparent; font: 600 12px var(--sans); white-space: nowrap; }
+.flag svg { width: 13px; height: 13px; stroke-width: 3; margin-left: -2px; }
+.flag.on { background: var(--brand); color: var(--on-brand); }
+.flag.off { border: 1px dashed var(--line); color: var(--muted); font-weight: 500; opacity: 0.7; }
+@media (max-width: 600px) { .pill { flex-wrap: wrap; } }
 .minibar { display: inline-block; width: 72px; height: 6px; background: var(--line); border-radius: 3px; vertical-align: middle; margin-right: 8px; overflow: hidden; }
 .minibar span { display: block; height: 100%; background: var(--muted); }
 tr.me .minibar span { background: var(--brand); }
