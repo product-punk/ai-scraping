@@ -7,6 +7,8 @@
 //   node weekly-tracker/scripts/client.ts user add acme acme-marketing [password]   # dashboard login for a client
 //   node weekly-tracker/scripts/client.ts user reset acme-marketing [password]      # new password, signs them out
 //   node weekly-tracker/scripts/client.ts user remove acme-marketing  |  user list [acme]
+//   node weekly-tracker/scripts/client.ts admin add <username> [password]   # owner login for <DASHBOARD_URL>/admin
+//   node weekly-tracker/scripts/client.ts admin reset <username> [password] # new password, signs that admin out
 import { readFileSync } from "node:fs";
 import { type Client, env, sb } from "./lib.ts";
 
@@ -129,6 +131,20 @@ async function userCmd([sub, a, b, c]: string[]) {
 	throw new Error("Usage: user add <client> <username> [pw] | user reset <username> [pw] | user remove <username> | user list [client]");
 }
 
+/** Owner login for /admin; the password is printed once, only its bcrypt hash is stored. */
+async function adminCmd([sub, a, b]: string[]) {
+	if ((sub === "add" || sub === "reset") && a) {
+		if (sub === "reset") {
+			const [u] = await sb<{ username: string }[]>("GET", `admin_users?select=username&username=eq.${encodeURIComponent(a.toLowerCase())}`);
+			if (!u) throw new Error(`No admin "${a}"`);
+		}
+		const password = b ?? randomPassword();
+		await sb("POST", "rpc/upsert_admin_user", { p_username: a, p_password: password });
+		return console.log(`Admin login:\n  URL:      ${DASHBOARD}/admin/\n  Username: ${a.toLowerCase()}\n  Password: ${password}\n(Shown once; only a hash is stored. Any existing admin sessions for this user were signed out.)`);
+	}
+	throw new Error("Usage: admin add <username> [pw] | admin reset <username> [pw]");
+}
+
 async function main() {
 	env("SUPABASE_URL");
 	if (cmd === "upsert" && arg) return upsert(arg);
@@ -137,7 +153,8 @@ async function main() {
 	if (cmd === "weekly" && arg && ["on", "off"].includes(process.argv[4] ?? "")) return setActive(arg, process.argv[4] === "on");
 	if (cmd === "user") return userCmd(process.argv.slice(3));
 	if (cmd === "global") return globalCmd(arg);
-	console.error("Usage: client.ts upsert <file.json> | list | weekly <slug> on|off | user add <client> <username> [pw] | user reset <username> [pw] | user remove <username> | user list [client] | global on|off|status");
+	if (cmd === "admin") return adminCmd(process.argv.slice(3));
+	console.error("Usage: client.ts upsert <file.json> | list | weekly <slug> on|off | user add <client> <username> [pw] | user reset <username> [pw] | user remove <username> | user list [client] | global on|off|status | admin add|reset <username> [pw]");
 	process.exit(1);
 }
 

@@ -93,10 +93,10 @@ It ignores greys, near-white and near-black. If the colours look wrong, override
   - Category doughnut with the total in the centre and a "Top site per category" list under it, beside the category table. Clicking either filters the domain and page lists.
   - Top cited domains and most-cited pages.
 - **Citation categories are per client:**
-  - Universal ones are derived in the page: Your site, Competitor, Government, Institution, Platform.
-  - Vertical ones come from `clients.profile.domain_categories` / `category_order`, written by the aeo-data-analysis skill through `save-insights.ts`.
-  - Anything else shows as Unclassified, never guessed.
-  - Each category gets a distinct colour: Your site = `--brand`, Competitor = `--bad`, Unclassified = grey.
+  - "Your site" and "Competitor" are derived in the page.
+  - Every other domain has two labels, assigned by Claude Code (domain-categorising-agent rules, `scripts/categorise.ts` + `scripts/categorise-instructions.md`): a site type from the skill's fixed 16 (`profile.domain_site_types`) and a client category from the client's own list (`profile.client_categories` → `profile.domain_categories`, ordered by `category_order`). The page charts the client category.
+  - A domain without a category yet shows as "Other". "Unclassified" is never shown.
+  - Each category gets a distinct colour: Your site = `--brand`, Competitor = `--bad`, Other = grey.
 - **Grid:** 12 columns with 8px-multiple gaps. Below 1100px cards stack. The page must never scroll sideways.
 
 ## 7. Metric definitions

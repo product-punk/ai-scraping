@@ -15,11 +15,10 @@
 //   "competitors": [{ "name": "...", "note": "..." }],
 //   "outreach": [{ "domain": "...", "tier": "P1", "url": "...", "angle": "...", "gap": "..." }],
 //   "report_file": "acme-2026-11-16-commercial.xlsx",
-//   "domain_categories": { "coursera.org": "Course platforms", ... },  // optional, merged into the client
-//   "category_order": ["Course platforms", "News & media", ...]       // optional, display order
 // }
-// Universal categories (own site, competitor, government, institution, platform) are
-// derived by the dashboard; domain_categories holds the client's vertical ones.
+// Citation categories are NOT set here: scripts/categorise.ts assigns every domain one of the
+// domain-categorising-agent's fixed 16 categories after each scrape. Any domain_categories /
+// category_order keys in the file are ignored.
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { sb } from "./lib.ts";
@@ -62,12 +61,7 @@ async function main() {
 		report_file: report_file ?? null,
 	}, "return=minimal");
 	if (domain_categories || category_order) {
-		const [cur] = await sb<{ profile: Record<string, unknown> }[]>("GET", `clients?select=profile&id=eq.${client.id}`);
-		const profile = { ...(cur?.profile ?? {}) };
-		if (domain_categories) profile.domain_categories = { ...((profile.domain_categories as object) ?? {}), ...domain_categories };
-		if (Array.isArray(category_order)) profile.category_order = category_order;
-		await sb("PATCH", `clients?id=eq.${client.id}`, { profile }, "return=minimal");
-		console.log(`Updated citation categories: ${Object.keys(domain_categories ?? {}).length} domains${Array.isArray(category_order) ? `, order of ${category_order.length}` : ""}.`);
+		console.warn("Ignored domain_categories / category_order: categories come from categorise.ts (fixed 16-category list).");
 	}
 	console.log(`Saved ${status} insights for ${values.client}, batch ${batch_id}: "${headline}"`);
 }

@@ -8,6 +8,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { type Client, citedIn, namedIn, proseOf, sb, toCitation } from "./lib.ts";
+import { uncategorised } from "./categorise.ts";
 import { scoreBatch } from "./sentiment.ts";
 
 const { values } = parseArgs({
@@ -132,6 +133,14 @@ async function main() {
 		if (sentFailed) console.warn(`  sentiment: ${sentFailed} answer(s) not scored; retry with sentiment.ts --batch ${batch.id}`);
 	} catch (err) {
 		console.warn(`  sentiment skipped: ${err instanceof Error ? err.message : String(err)} (retry with sentiment.ts --batch ${batch.id}; do not re-import)`);
+	}
+	// New citation domains are categorised by Claude Code (domain-categorising-agent skill),
+	// not here: just report how many are waiting. Until then they show as "Other".
+	try {
+		const { todo } = await uncategorised(client as never);
+		if (todo.length) console.log(`  categories: ${todo.length} new domain(s) need a category; run /weekly-tracker categorise ${client.slug} in Claude Code`);
+	} catch (err) {
+		console.warn(`  categories check skipped: ${err instanceof Error ? err.message : String(err)}`);
 	}
 }
 

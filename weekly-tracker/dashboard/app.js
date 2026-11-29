@@ -8,9 +8,10 @@
 //   Citation share  = brand-domain citations / all citations
 //   Citation SOV    = brand citations / (brand + tracked competitor domain citations)
 //   Fan-out referral= surfaced search results whose domain/URL the answer cited
-// Citation categories: universal ones (own site, competitor, government, institution,
-// platform) are detected here; vertical ones are per client (clients.profile
-// domain_categories / category_order), written by the aeo-data-analysis skill.
+// Citation categories: "Your site" and "Competitor" are detected here; every other domain
+// carries one of the domain-categorising-agent's fixed 16 categories (clients.profile
+// domain_categories / category_order), written by scripts/categorise.ts after every scrape.
+// A domain not categorised yet falls into "Other"; the dashboard never shows "Unclassified".
 
 const SOURCES = { "chatgpt-scraped": "Live ChatGPT", "openai-api": "OpenAI API" };
 const MODELS = { all: "All models", "chatgpt-scraped": "Live ChatGPT", "openai-api": "OpenAI API" };
@@ -36,7 +37,7 @@ const USER_KEY = "aeo-dash-user";
 // Respect the OS "reduce motion" setting: charts render without their entry animation.
 if (window.Chart && matchMedia("(prefers-reduced-motion: reduce)").matches) Chart.defaults.animation = false;
 
-const S = { tab: "overview", range: "latest", from: null, to: null, model: "chatgpt-scraped", intent: "all", offering: "all", prevLine: false, compareComps: true, category: null, sentPrompt: null, sentUgc: "all" };
+const S = { tab: "overview", range: "latest", from: null, to: null, model: "chatgpt-scraped", intent: "all", offering: "all", location: "all", locPick: [], locQuery: "", product: "all", prevLine: false, compareComps: true, category: null, sentPrompt: null, sentUgc: "all" };
 let DATA = null, SESSION = null;
 const charts = {};
 
@@ -133,7 +134,7 @@ async function rpc(fn, body) {
 }
 
 // ---------- data indexes ----------
-let CLIENT_DOMAIN = "", COMP_DOMAINS = new Map(), CITES_BY_RUN = new Map(), FANOUT_BY_RUN = new Map(), SENT_BY_RUN = new Map(), CAT_MAP = new Map(), CAT_ORDER = [];
+let CLIENT_DOMAIN = "", COMP_DOMAINS = new Map(), CITES_BY_RUN = new Map(), FANOUT_BY_RUN = new Map(), SENT_BY_RUN = new Map(), CAT_MAP = new Map(), CAT_ORDER = [], SITE_MAP = new Map();
 function indexData() {
 	CLIENT_DOMAIN = baseDomain(DATA.client.domain);
 	COMP_DOMAINS = new Map();
@@ -144,30 +145,32 @@ function indexData() {
 	SENT_BY_RUN = new Map((DATA.sentiment || []).map((s) => [s.run_id, s]));
 	CAT_MAP = new Map(Object.entries(DATA.client.domain_categories || {}).map(([d, c]) => [baseDomain(d), c]));
 	CAT_ORDER = Array.isArray(DATA.client.category_order) ? DATA.client.category_order : [];
+	SITE_MAP = new Map(Object.entries(DATA.client.domain_site_types || {}).map(([d, t]) => [baseDomain(d), t]));
 }
 
 // ---------- citation categories ----------
-const PLATFORMS = new Set(["reddit.com", "quora.com", "youtube.com", "linkedin.com", "wikipedia.org", "medium.com", "x.com", "twitter.com", "facebook.com", "instagram.com", "tiktok.com", "substack.com", "stackoverflow.com", "stackexchange.com", "github.com", "pinterest.com", "discord.com", "threads.net", "wikihow.com"]);
 const FIXED_CATS = ["Your site", "Competitor"];
-const TAIL_CATS = ["Government", "Institution", "Platform", "Unclassified"];
+const TAIL_CATS = ["Other"];
 function categoryOf(domain) {
 	const d = baseDomain(domain);
-	const host = String(domain || "").toLowerCase();
 	if (d === CLIENT_DOMAIN) return "Your site";
 	if (COMP_DOMAINS.has(d)) return "Competitor";
-	if (CAT_MAP.has(d)) return CAT_MAP.get(d);
-	if (/\.(gov|mil)$|\.gov\.[a-z]{2}$|\.nic\.in$|\.gc\.ca$|europa\.eu$|\.govt\.nz$|\.go\.jp$/.test(host)) return "Government";
-	if (/\.edu$|\.edu\.[a-z]{2}$|\.ac\.[a-z]{2}$/.test(host)) return "Institution";
-	if (PLATFORMS.has(d)) return "Platform";
-	return "Unclassified";
+	return CAT_MAP.get(d) || "Other";
 }
+// Site type (the domain-categorising-agent's fixed 16) for the domain tables; absent for the
+// client's own site, competitors and anything not categorised yet.
+const siteTypeOf = (domain) => SITE_MAP.get(baseDomain(domain)) || "";
+const catCell = (d) => {
+	const t = siteTypeOf(d);
+	return `${muted(esc(categoryOf(d)))}${t ? `<br><small class="sitetype">${esc(t)}</small>` : ""}`;
+};
 // Distinct hues for up to 16 categories; beyond that, golden-angle hues keep neighbours apart.
 const CAT_COLORS = ["#5e9cff", "#f5a524", "#a78bfa", "#2dd4bf", "#f472b6", "#84cc16", "#fb7185", "#38bdf8", "#facc15", "#e879f9", "#4ade80", "#fb923c", "#94a3b8", "#22d3ee", "#c2410c", "#7c3aed"];
 function categoryColor(cat, all) {
 	if (cat === "Your site") return css("--brand");
 	if (cat === "Competitor") return css("--bad");
-	if (cat === "Unclassified") return css("--comp-2");
-	const others = all.filter((c) => !["Your site", "Competitor", "Unclassified"].includes(c));
+	if (cat === "Other") return css("--comp-2");
+	const others = all.filter((c) => !["Your site", "Competitor", "Other"].includes(c));
 	const i = Math.max(0, others.indexOf(cat));
 	return i < CAT_COLORS.length ? CAT_COLORS[i] : `hsl(${Math.round((i * 137.5) % 360)} 65% 60%)`;
 }
@@ -194,9 +197,22 @@ function offeringOf(prompt) {
 	const hits = (DATA.client.offerings || []).filter((o) => [o.name, ...(o.keywords || [])].some((k) => k && lower.includes(String(k).toLowerCase())));
 	return hits.length === 1 ? hits[0].name : hits.length > 1 ? "Multiple" : "General";
 }
+// Location named in the prompt (a state or city, or "National" when none) and the
+// product the prompt calls out ("No specific product" when it asks generally). Both
+// come from prompt_tags; clients without them simply don't get these filters.
+const NATIONAL = "National";
+const locationOf = (p) => tags()[p]?.location || "";
+const productOf = (p) => tags()[p]?.product || "";
+const hasLocationTags = () => DATA.client.prompts.some((p) => locationOf(p));
+const hasProductTags = () => DATA.client.prompts.some((p) => productOf(p));
+const hasLocation = (p) => !!locationOf(p) && locationOf(p) !== NATIONAL;
+const locationPasses = (p) =>
+	S.location === "all" || (S.location === "__any" ? hasLocation(p) : S.location === "pick" ? S.locPick.includes(locationOf(p)) : locationOf(p) === S.location);
 const promptPasses = (p) =>
 	(S.intent === "all" || (S.intent === "commercial" ? isCommercial(p) : S.intent === "branded" ? isBranded(p) : intentOf(p) === S.intent)) &&
-	(S.offering === "all" || offeringOf(p) === S.offering);
+	(S.offering === "all" || offeringOf(p) === S.offering) &&
+	locationPasses(p) &&
+	(S.product === "all" || productOf(p) === S.product);
 
 // ---------- periods ----------
 function periods() {
@@ -220,6 +236,14 @@ function periods() {
 	const prev = all.filter((b) => inWin(b, from - len, from));
 	return { cur, prev, trend: cur, label: `${fmtDate(from)} to ${fmtDate(to - 1)}`, prevLabel: `vs ${fmtDate(from - len)} to ${fmtDate(from - 1)}` };
 }
+// AI sources this client actually has answers for. A source with no data (e.g. a client
+// scraped without the OpenAI API) is hidden everywhere, and "All models" only appears
+// when there is more than one source to combine.
+const sourcesPresent = () => Object.keys(SOURCES).filter((k) => DATA.runs.some((r) => r.provider === k));
+const modelOptions = () => {
+	const present = sourcesPresent();
+	return present.length > 1 ? Object.keys(MODELS) : present;
+};
 const runsOf = (batches, model = S.model) => {
 	const ids = new Set(batches.map((b) => b.id));
 	return DATA.runs.filter((r) => ids.has(r.batch_id) && (model === "all" || r.provider === model) && promptPasses(r.prompt));
@@ -357,7 +381,11 @@ function filterBar(title, P) {
 	const intents = [...new Set(DATA.client.prompts.map(intentOf).filter(Boolean))];
 	const locs = [...new Set(DATA.runs.map((r) => r.location_code).filter(Boolean))];
 	const region = locs.length ? locs.map((l) => REGIONS[l] || `Location ${l}`).join(", ") : REGIONS[DATA.client.location_code] || "Default";
-	const filtered = S.intent !== "all" || S.offering !== "all";
+	const states = [...new Set(DATA.client.prompts.map(locationOf).filter((l) => l && l !== NATIONAL))].sort();
+	const products = [...new Set(DATA.client.prompts.map(productOf).filter(Boolean))].sort((a, b) => (a === "No specific product") - (b === "No specific product") || a.localeCompare(b));
+	const locLabel = S.location === "__any" ? "any location" : S.location === NATIONAL ? "no location" : S.location === "pick" ? (S.locPick.length > 2 ? `${S.locPick.length} locations` : S.locPick.join(" + ")) : S.location;
+	const filtered = S.intent !== "all" || S.offering !== "all" || S.location !== "all" || S.product !== "all";
+	const filterText = [S.intent !== "all" ? S.intent : "", S.offering !== "all" ? S.offering : "", S.location !== "all" ? locLabel : "", S.product !== "all" ? S.product : ""].filter(Boolean).join(", ");
 	const extraIntents = intents.filter((i) => !["commercial", "branded", "comparison"].includes(i)).map((i) => [i, i[0].toUpperCase() + i.slice(1)]);
 	return `<div class="topline"><h1>${esc(title)}</h1><div class="top-actions">${themeButton(true)}<button class="icon-btn" id="logout" type="button" aria-label="Sign out" title="Sign out">${icon('<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>')}</button></div></div>
 	<div class="bar">
@@ -369,18 +397,26 @@ function filterBar(title, P) {
 		</div>
 		<div class="pickers">
 			<div class="dd"><button type="button" class="pickbtn" data-menu="model" aria-haspopup="true" title="Switch AI source">${icon('<path d="M12 3l1.9 5.8L20 10l-5 3.6L16.5 20 12 16.5 7.5 20 9 13.6 4 10l6.1-1.2z"/>')}${esc(MODELS[S.model])}${CARET}</button>
-				<div class="menu" id="menu-model"><label>AI source</label>${Object.entries(MODELS).map(([k, v]) => `<button class="opt opt2 ${S.model === k ? "on" : ""}" data-model="${k}" type="button"><span><b>${v}</b><small>${MODEL_HINTS[k]}</small></span>${S.model === k ? "✓" : ""}</button>`).join("")}</div></div>
+				<div class="menu" id="menu-model"><label>AI source</label>${modelOptions().map((k) => [k, MODELS[k]]).map(([k, v]) => `<button class="opt opt2 ${S.model === k ? "on" : ""}" data-model="${k}" type="button"><span><b>${v}</b><small>${MODEL_HINTS[k]}</small></span>${S.model === k ? "✓" : ""}</button>`).join("")}</div></div>
 			<div class="dd"><button type="button" class="pickbtn" data-menu="region">${icon('<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>')}${esc(region)}</button>
-				<div class="menu" id="menu-region"><label>Region</label><div style="padding:4px 10px 8px">Live ChatGPT answers are scraped from <b>${esc(region)}</b>. OpenAI API answers have no location.</div></div></div>
+				<div class="menu" id="menu-region"><label>Region</label><div style="padding:4px 10px 8px">Live ChatGPT answers are scraped from <b>${esc(region)}</b>.${sourcesPresent().includes("openai-api") ? " OpenAI API answers have no location." : ""}</div></div></div>
 			<div class="dd"><button type="button" class="pickbtn ${filtered ? "active" : ""}" data-menu="filter" aria-haspopup="true">${icon('<path d="M4 6h16M7 12h10M10 18h4"/>')}Filter${filtered ? " •" : ""}${CARET}</button>
 				<div class="menu" id="menu-filter">
 					<label>Prompt intent</label>${[["all", "All prompts"], ["commercial", "Commercial"], ["branded", "Branded / comparison"], ...extraIntents]
 						.map(([k, v]) => `<button class="opt ${S.intent === k ? "on" : ""}" data-intent="${esc(k)}" type="button">${esc(v)}</button>`).join("")}
 					<label>Offering</label>${[["all", "All offerings"], ...offerings.map((o) => [o, o])].map(([k, v]) => `<button class="opt ${S.offering === k ? "on" : ""}" data-offering="${esc(k)}" type="button">${esc(v)}</button>`).join("")}
+					${hasLocationTags() ? `<label>Location in prompt</label>${[["all", "All"], ["__any", "Any location"], [NATIONAL, "National"]]
+						.map(([k, v]) => `<button class="opt ${S.location === k ? "on" : ""}" data-location="${esc(k)}" type="button">${esc(v)}</button>`).join("")}
+					${states.length ? `<div class="locpick">
+						<div class="locpick-head">${states.length > 8 ? `<input type="search" id="loc-q" placeholder="Search ${states.length} locations" value="${esc(S.locQuery)}" aria-label="Search locations">` : ""}${S.location === "pick" ? `<button type="button" class="linkbtn" id="loc-clear">Clear</button>` : ""}</div>
+						<div class="locpick-list">${states.map((st) => `<label class="chk" data-name="${esc(st.toLowerCase())}"${S.locQuery && !st.toLowerCase().includes(S.locQuery.toLowerCase()) ? " hidden" : ""}><input type="checkbox" data-loc-pick="${esc(st)}"${S.location === "pick" && S.locPick.includes(st) ? " checked" : ""}> ${esc(st)}</label>`).join("")}</div>
+					</div>` : ""}` : ""}
+					${hasProductTags() ? `<label>Product in prompt</label>${[["all", "All prompts"], ...products.map((p) => [p, p])]
+						.map(([k, v]) => `<button class="opt ${S.product === k ? "on" : ""}" data-product="${esc(k)}" type="button">${esc(v)}</button>`).join("")}` : ""}
 				</div></div>
 		</div>
 	</div>
-	<div class="period">${esc(P.label)}${P.prev.length && P.prevLabel ? ` · ${esc(P.prevLabel)}` : ""}${!P.prev.length && S.range !== "all" ? " · No earlier scrape to compare yet" : ""}${filtered ? ` · filtered to ${esc([S.intent !== "all" ? S.intent : "", S.offering !== "all" ? S.offering : ""].filter(Boolean).join(", "))}` : ""}</div>`;
+	<div class="period">${esc(P.label)}${P.prev.length && P.prevLabel ? ` · ${esc(P.prevLabel)}` : ""}${!P.prev.length && S.range !== "all" ? " · No earlier scrape to compare yet" : ""}${filtered ? ` · filtered to ${esc(filterText)}` : ""}</div>`;
 }
 
 // ---------- tabs ----------
@@ -478,7 +514,7 @@ function changeTags(now, before) {
 function tabPrompts(P, cur, prev) {
 	const order = new Map(DATA.client.prompts.map((q, i) => [q, i]));
 	const prompts = [...new Set(cur.map((r) => r.prompt))].sort((a, b) => (order.get(a) ?? 999) - (order.get(b) ?? 999));
-	const engines = S.model === "all" ? Object.keys(SOURCES) : [S.model];
+	const engines = S.model === "all" ? sourcesPresent() : [S.model];
 	const prevBy = latestBy(prev), curBy = latestBy(cur);
 	// One offering for every prompt says nothing per row; show it once in the lead instead.
 	const offerings = new Set(prompts.map(offeringOf));
@@ -490,7 +526,9 @@ function tabPrompts(P, cur, prev) {
 		${prompts.map((q) => {
 			const comps = [...new Set(cur.filter((r) => r.prompt === q).flatMap((r) => r.competitors_mentioned))];
 			const intent = intentOf(q);
-			return `<tr class="click prompt" tabindex="0" data-prompt="${esc(q)}"><td class="num">${(order.get(q) ?? 0) + 1}</td><td>${esc(q)}${intent ? ` <span class="tag">${esc(intent)}</span>` : ""}</td>${oneOffering ? "" : `<td>${muted(esc(offeringOf(q)))}</td>`}
+			const loc = hasLocation(q) ? locationOf(q) : "";
+			const prod = productOf(q) && productOf(q) !== "No specific product" ? productOf(q) : "";
+			return `<tr class="click prompt" tabindex="0" data-prompt="${esc(q)}"><td class="num">${(order.get(q) ?? 0) + 1}</td><td>${esc(q)}${intent ? ` <span class="tag">${esc(intent)}</span>` : ""}${loc ? ` <span class="tag" title="Location in the prompt">${esc(loc)}</span>` : ""}${prod ? ` <span class="tag" title="Product in the prompt">${esc(prod)}</span>` : ""}</td>${oneOffering ? "" : `<td>${muted(esc(offeringOf(q)))}</td>`}
 				${engines.map((e) => `<td>${pill(curBy.get(`${q}|${e}`))}</td>${prev.length ? `<td>${changeTags(curBy.get(`${q}|${e}`), prevBy.get(`${q}|${e}`))}</td>` : ""}`).join("")}
 				<td>${muted(esc(comps.join(", ") || "-"))}</td></tr>`;
 		}).join("") || `<tr><td colspan="8">${muted("No prompts match these filters.")}</td></tr>`}
@@ -498,21 +536,34 @@ function tabPrompts(P, cur, prev) {
 }
 
 function tabVisibility(P, cur, prev) {
-	const scoreRows = ["chatgpt-scraped", "openai-api", "all"].map((e) => {
+	const scoreRows = modelOptions().slice().sort((a, b) => (a === "all") - (b === "all")).map((e) => {
 		const rs = runsOf(P.cur, e);
 		return { label: e === "all" ? "Combined" : MODELS[e], e, m: metricsOf(rs), mc: metricsOf(rs.filter((r) => isCommercial(r.prompt))) };
 	}).filter((x) => x.m);
-	const offerings = [...new Set(cur.map((r) => offeringOf(r.prompt)))].map((name) => {
-		const rs = cur.filter((r) => offeringOf(r.prompt) === name && !isBranded(r.prompt));
+	const groupRow = (name, rs) => {
 		const m = metricsOf(rs);
 		const top = DATA.client.competitors.map((c) => ({ name: c.name, n: rs.filter((r) => compNamed(r, c.name)).length })).sort((a, b) => b.n - a.n)[0];
 		return { name, prompts: new Set(rs.map((r) => r.prompt)).size, m, top: top && top.n ? `${top.name} (${top.n})` : "-" };
-	}).filter((o) => o.m).sort((a, b) => b.m.visibility - a.m.visibility);
+	};
+	const breakdown = (keyOf) => [...new Set(cur.map((r) => keyOf(r.prompt)).filter(Boolean))]
+		.map((name) => groupRow(name, cur.filter((r) => keyOf(r.prompt) === name && !isBranded(r.prompt))))
+		.filter((o) => o.m).sort((a, b) => b.m.visibility - a.m.visibility);
+	const offerings = breakdown(offeringOf);
+	const nonBranded = cur.filter((r) => !isBranded(r.prompt));
+	const locSummary = hasLocationTags() ? [groupRow("With a location in the prompt", nonBranded.filter((r) => hasLocation(r.prompt))), groupRow("No location (national)", nonBranded.filter((r) => locationOf(r.prompt) === NATIONAL))].filter((o) => o.m) : [];
+	const locations = hasLocationTags() ? breakdown((p) => (hasLocation(p) ? locationOf(p) : "")) : [];
+	const products = hasProductTags() ? breakdown(productOf) : [];
+	const groupTable = (h, lead, col, list, extra = "") => `<section class="sec"><h2>${h}</h2><p class="lead">${lead}</p>
+		<div class="card"><div class="scroll"><table>
+			<thead><tr><th>${col}</th><th class="num">Prompts</th><th class="num">Visibility</th><th class="num">Cited rate</th><th class="num">Citation share</th><th class="num">SOV</th><th>Top competitor</th></tr></thead><tbody>
+			${extra}${list.map((o) => `<tr><td>${esc(o.name)}${o.prompts < 3 ? '<span class="tag dir" title="Fewer than 3 prompts">Directional</span>' : ""}</td><td class="num">${o.prompts}</td><td class="num">${pctTxt(o.m.visibility)}</td><td class="num">${pctTxt(o.m.citedRate)}</td><td class="num">${pctTxt(o.m.citationShare)}</td><td class="num">${pctTxt(o.m.sov)}</td><td>${esc(o.top)}</td></tr>`).join("") || `<tr><td colspan="7">${muted("Nothing to show for these filters.")}</td></tr>`}
+		</tbody></table></div></div></section>`;
+	const summaryRows = locSummary.map((o) => `<tr class="me"><td><b>${esc(o.name)}</b></td><td class="num">${o.prompts}</td><td class="num">${pctTxt(o.m.visibility)}</td><td class="num">${pctTxt(o.m.citedRate)}</td><td class="num">${pctTxt(o.m.citationShare)}</td><td class="num">${pctTxt(o.m.sov)}</td><td>${esc(o.top)}</td></tr>`).join("");
 	const rows = entityRows(cur, prev);
 	const totalMentions = rows.reduce((a, r) => a + r.mentions, 0);
 	const br = metricsOf(cur.filter((r) => isBranded(r.prompt)));
 	return `
-	<section class="sec"><h2>Scorecard by source</h2><p class="lead">Every metric for Live ChatGPT, the OpenAI API and both combined (commercial prompts in brackets)</p>
+	<section class="sec"><h2>Scorecard by source</h2><p class="lead">${sourcesPresent().length > 1 ? "Every metric for Live ChatGPT, the OpenAI API and both combined" : `Every metric for ${esc(sourcesPresent().map((k) => SOURCES[k]).join(", ") || "this source")}`} (commercial prompts in brackets)</p>
 		<div class="card"><div class="scroll"><table>
 			<thead><tr><th>Source</th><th class="num">Answers</th><th class="num">Visibility</th><th class="num">Cited rate</th><th class="num">Citation share</th><th class="num">Share of voice</th><th class="num">Citation SOV</th><th class="num">Fan-out referral</th></tr></thead><tbody>
 			${scoreRows.map(({ label, e, m, mc }) => `<tr class="${e === S.model ? "me" : ""}"><td>${esc(label)}</td><td class="num">${m.n}</td>
@@ -534,7 +585,9 @@ function tabVisibility(P, cur, prev) {
 		<div class="card"><div class="scroll"><table>
 			<thead><tr><th>Offering</th><th class="num">Prompts</th><th class="num">Visibility</th><th class="num">Cited rate</th><th class="num">Citation share</th><th class="num">SOV</th><th>Top competitor</th></tr></thead><tbody>
 			${offerings.map((o) => `<tr><td>${esc(o.name)}${o.prompts < 3 ? '<span class="tag dir" title="Fewer than 3 prompts">Directional</span>' : ""}</td><td class="num">${o.prompts}</td><td class="num">${pctTxt(o.m.visibility)}</td><td class="num">${pctTxt(o.m.citedRate)}</td><td class="num">${pctTxt(o.m.citationShare)}</td><td class="num">${pctTxt(o.m.sov)}</td><td>${esc(o.top)}</td></tr>`).join("") || `<tr><td colspan="7">${muted("No offerings yet.")}</td></tr>`}
-		</tbody></table></div></div></section>`;
+		</tbody></table></div></div></section>
+	${hasLocationTags() ? groupTable("Visibility by location", "Prompts that name a location vs national ones, then each location, strongest to weakest", "Location", locations, summaryRows) : ""}
+	${hasProductTags() ? groupTable("Product in the prompt", "Visibility when the prompt names a specific product vs asks generally", "Product", products) : ""}`;
 }
 
 // ---------- sentiment ----------
@@ -734,7 +787,7 @@ function tabSentiment(P, curAll, prevAll) {
 	</div>`;
 
 	// Per-prompt table
-	const engines = S.model === "all" ? Object.keys(SOURCES) : [S.model];
+	const engines = S.model === "all" ? sourcesPresent() : [S.model];
 	const curBy = latestBy(cur), prevBy = latestBy(prev);
 	const promptRows = (S.sentPrompt ? [S.sentPrompt] : promptList).map((q) => {
 		const cells = engines.map((e) => ({ now: curBy.get(`${q}|${e}`), before: prevBy.get(`${q}|${e}`) }));
@@ -803,7 +856,7 @@ function catListsHtml() {
 		<div class="grid">
 			<div class="card c7"><div class="scroll"><table>
 				<thead><tr><th>Domain</th><th>Category</th><th class="num">Citations</th><th class="num">Previous</th></tr></thead><tbody>
-				${shown.map(([d, n]) => `<tr class="${d === CLIENT_DOMAIN ? "me" : ""}"><td>${esc(d)}</td><td>${muted(esc(categoryOf(d)))}</td><td class="num"><span class="minibar"><span style="width:${(n / maxN) * 100}%;background:${categoryColor(categoryOf(d), allCats)}"></span></span>${n}</td><td class="num">${prev.length ? pdc.get(d) || 0 : "-"}</td></tr>`).join("") || `<tr><td colspan="4">${muted("No citations.")}</td></tr>`}
+				${shown.map(([d, n]) => `<tr class="${d === CLIENT_DOMAIN ? "me" : ""}"><td>${esc(d)}</td><td>${catCell(d)}</td><td class="num"><span class="minibar"><span style="width:${(n / maxN) * 100}%;background:${categoryColor(categoryOf(d), allCats)}"></span></span>${n}</td><td class="num">${prev.length ? pdc.get(d) || 0 : "-"}</td></tr>`).join("") || `<tr><td colspan="4">${muted("No citations.")}</td></tr>`}
 			</tbody></table></div>${ranked.length > 15 ? `<button type="button" class="linkbtn" id="toggle-domains">${S.allDomains ? "Show top 15 only" : `Show all ${ranked.length} domains`}</button>` : ""}</div>
 			<div class="card c5"><h3>Most-cited pages</h3><div class="scroll"><table><tbody>
 				${topUrls.map((u) => `<tr><td><a href="${esc(u.url)}" target="_blank" rel="noopener noreferrer">${esc(u.title || u.url.replace(/^https?:\/\//, "").slice(0, 70))}</a><div style="color:var(--muted);font-size:12px">${esc(baseDomain(u.domain))}</div></td><td class="num">${u.n}</td></tr>`).join("")}
@@ -860,9 +913,8 @@ function tabCitations(P, cur, prev) {
 	const domCount = (list) => list.reduce((acc, c) => acc.set(baseDomain(c.domain), (acc.get(baseDomain(c.domain)) || 0) + 1), new Map());
 	const dc = domCount(cites), pdc = domCount(pcites);
 	CAT_CTX = { cites, cats, dc, pdc, prev, allCats };
-	const unclassified = catRows.find((r) => r.c === "Unclassified");
 	// Most-cited domain in each category (skip the client's own site), biggest categories first.
-	const leaders = catRows.filter((r) => r.n && r.c !== "Your site" && r.c !== "Unclassified").map((r) => {
+	const leaders = catRows.filter((r) => r.n && r.c !== "Your site" && r.c !== "Other").map((r) => {
 		const top = [...dc.entries()].filter(([d]) => categoryOf(d) === r.c).sort((a, b) => b[1] - a[1])[0];
 		return top ? { c: r.c, d: top[0], n: top[1], total: r.n } : null;
 	}).filter(Boolean).sort((a, b) => b.total - a.total).slice(0, 8);
@@ -884,7 +936,7 @@ function tabCitations(P, cur, prev) {
 			<div class="card c7"><div class="scroll"><table>
 				<thead><tr><th>Category</th><th class="num">Citations</th><th class="num">Share</th><th class="num">Change</th><th class="num">Domains</th></tr></thead><tbody>
 				${catRows.map((r) => `<tr class="click cat ${S.category === r.c ? "sel" : ""}${r.n ? "" : " zero"}" tabindex="0" data-cat="${esc(r.c)}" ${r.n ? "" : 'title="No citations in this period"'}><td><span class="swatch" style="background:${categoryColor(r.c, allCats)}"></span>${esc(r.c)}</td><td class="num">${r.n}</td><td class="num">${pctTxt(r.share)}</td><td class="num">${delta(r.share, r.pshare, { text: false })}</td><td class="num">${r.domains}</td></tr>`).join("")}
-			</tbody></table></div>${unclassified ? `<div class="note">${unclassified.domains} domain${unclassified.domains === 1 ? " is" : "s are"} not categorised yet. Categories for this client are set during the weekly analysis.</div>` : ""}</div>
+			</tbody></table></div></div>
 		</div></section>
 	<section class="sec" id="cat-lists">${catListsHtml()}</section>`;
 }
@@ -954,7 +1006,7 @@ function tabFanout(P, cur) {
 	}
 	const youSurfaced = surfacedAll.get(CLIENT_DOMAIN) || 0;
 	const top = (map) => [...map.entries()].sort((a, b) => b[1] - a[1]).slice(0, 15);
-	const row = ([d, n]) => `<tr class="${d === CLIENT_DOMAIN ? "me" : ""}"><td>${esc(d)}</td><td>${muted(esc(categoryOf(d)))}</td><td class="num">${n}</td></tr>`;
+	const row = ([d, n]) => `<tr class="${d === CLIENT_DOMAIN ? "me" : ""}"><td>${esc(d)}</td><td>${catCell(d)}</td><td class="num">${n}</td></tr>`;
 	return `<section class="sec"><h2>Fan-out</h2><p class="lead">The pages Live ChatGPT's searches surfaced, and how many it went on to cite</p>
 		<div class="grid">
 			<div class="card kpi c4"><h3>Results surfaced</h3><div class="val">${m.surfaced}</div></div>
@@ -1083,8 +1135,18 @@ function renderApp() {
 	if (cur.length) drawCharts(P, cur, prev);
 }
 
+// Re-rendering closes menus; filter picks keep the filter menu open (and its scroll
+// position) so several filters can be set in one go.
+let filterScroll = 0;
+function reopenFilter() {
+	const m = document.getElementById("menu-filter");
+	if (!m) return;
+	m.classList.add("open");
+	m.scrollTop = filterScroll;
+}
 function bind(P) {
 	const $ = (s) => document.querySelectorAll(s);
+	document.getElementById("menu-filter")?.addEventListener("scroll", (e) => { filterScroll = e.target.scrollTop; });
 	document.getElementById("theme-toggle")?.addEventListener("click", toggleTheme);
 	document.getElementById("logout")?.addEventListener("click", logout);
 	document.getElementById("weekly-set")?.addEventListener("click", (e) => setWeekly(e.currentTarget.dataset.on === "1"));
@@ -1099,8 +1161,22 @@ function bind(P) {
 	}));
 	$(".menu").forEach((m) => m.addEventListener("click", (e) => e.stopPropagation()));
 	$("[data-model]").forEach((b) => b.addEventListener("click", () => { S.model = b.dataset.model; renderApp(); }));
-	$("[data-intent]").forEach((b) => b.addEventListener("click", () => { S.intent = b.dataset.intent; renderApp(); }));
-	$("[data-offering]").forEach((b) => b.addEventListener("click", () => { S.offering = b.dataset.offering; renderApp(); }));
+	$("[data-intent]").forEach((b) => b.addEventListener("click", () => { S.intent = b.dataset.intent; renderApp(); reopenFilter(); }));
+	$("[data-offering]").forEach((b) => b.addEventListener("click", () => { S.offering = b.dataset.offering; renderApp(); reopenFilter(); }));
+	$("[data-location]").forEach((b) => b.addEventListener("click", () => { S.location = b.dataset.location; S.locPick = []; renderApp(); reopenFilter(); }));
+	$("[data-loc-pick]").forEach((c) => c.addEventListener("change", () => {
+		const picked = [...$("[data-loc-pick]")].filter((x) => x.checked).map((x) => x.dataset.locPick);
+		S.locPick = picked;
+		S.location = picked.length ? "pick" : "all";
+		renderApp(); reopenFilter();
+	}));
+	document.getElementById("loc-clear")?.addEventListener("click", () => { S.location = "all"; S.locPick = []; renderApp(); reopenFilter(); });
+	document.getElementById("loc-q")?.addEventListener("input", (e) => {
+		S.locQuery = e.target.value;
+		const q = S.locQuery.toLowerCase();
+		$(".locpick-list .chk").forEach((l) => { l.hidden = !!q && !l.dataset.name.includes(q); });
+	});
+	$("[data-product]").forEach((b) => b.addEventListener("click", () => { S.product = b.dataset.product; renderApp(); reopenFilter(); }));
 	document.getElementById("apply-custom")?.addEventListener("click", () => {
 		const f = document.getElementById("f-from").value, t = document.getElementById("f-to").value;
 		if (!f || !t || f > t) return;
@@ -1350,7 +1426,7 @@ async function load(session) {
 		document.title = `${DATA.client.name} · AI Visibility`;
 		const ic = DATA.client.branding?.icon_url;
 		if (/^https:\/\//.test(ic || "")) document.getElementById("favicon").href = ic;
-		if (!DATA.runs.some((r) => r.provider === S.model)) S.model = "all";
+		if (!modelOptions().includes(S.model)) S.model = modelOptions()[0] || "chatgpt-scraped";
 		const t = location.hash.slice(1);
 		if (TABS.some(([id]) => id === t)) S.tab = t;
 		renderApp();
