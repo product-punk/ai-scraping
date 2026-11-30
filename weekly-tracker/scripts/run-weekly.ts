@@ -4,6 +4,8 @@
 //   node weekly-tracker/scripts/run-weekly.ts                    # all active clients
 //   node weekly-tracker/scripts/run-weekly.ts --client acme      # one client
 //   node weekly-tracker/scripts/run-weekly.ts --dry-run          # show plan + cost, no API calls
+//   node weekly-tracker/scripts/run-weekly.ts --client acme --resume <batch-id>
+//        # finish an interrupted batch: only prompts with no stored answer are scraped
 import { parseArgs } from "node:util";
 import {
 	askOpenAi,
@@ -23,6 +25,7 @@ const { values } = parseArgs({
 		client: { type: "string", multiple: true },
 		trigger: { type: "string", default: "manual" },
 		"dry-run": { type: "boolean", default: false },
+		resume: { type: "string" },
 	},
 });
 
@@ -70,19 +73,27 @@ async function storeRun(client: Client, batchId: string, prompt: string, provide
 	return `mentioned=${brandMentioned} cited=${brandCited} competitors=[${[...new Set([...competitorsMentioned, ...competitorsCited])].join(", ")}] citations=${result.citations.length}`;
 }
 
-async function runClient(client: Client, trigger: string): Promise<number> {
+async function runClient(client: Client, trigger: string, resume?: string): Promise<number> {
 	const providers = client.include_openai ? ["chatgpt-scraped", "openai-api"] : ["chatgpt-scraped"];
 	const expected = client.prompts.length * providers.length;
-	const [batch] = await sb<{ id: string }[]>("POST", "batches", {
-		client_id: client.id,
-		trigger,
-		runs_expected: expected,
-	});
-	console.log(`\n== ${client.name} (${client.slug}) — batch ${batch.id}, ${expected} runs`);
+	let batch: { id: string };
+	const done = new Set<string>();
+	if (resume) {
+		// Finish an interrupted batch: keep what's stored, scrape only the missing answers.
+		const [b] = await sb<{ id: string }[]>("GET", `batches?select=id&id=eq.${resume}&client_id=eq.${client.id}`);
+		if (!b) throw new Error(`Batch ${resume} doesn't belong to ${client.slug}`);
+		batch = b;
+		for (const r of await sb<{ prompt: string; provider: string }[]>("GET", `runs?select=prompt,provider&batch_id=eq.${b.id}`)) done.add(`${r.prompt}|${r.provider}`);
+		await sb("PATCH", `batches?id=eq.${b.id}`, { runs_expected: expected }, "return=minimal");
+	} else {
+		[batch] = await sb<{ id: string }[]>("POST", "batches", { client_id: client.id, trigger, runs_expected: expected });
+	}
+	console.log(`\n== ${client.name} (${client.slug}) — batch ${batch.id}, ${expected} runs${resume ? ` (resuming: ${done.size} already stored)` : ""}`);
 
 	let failed = 0;
 	for (const prompt of client.prompts) {
 		for (const provider of providers) {
+			if (done.has(`${prompt}|${provider}`)) continue;
 			process.stdout.write(`  [${provider}] ${prompt.slice(0, 70)}… `);
 			try {
 				const result = await withRetry(() =>
@@ -155,7 +166,8 @@ async function main() {
 	if (values["dry-run"]) return;
 
 	let failures = 0;
-	for (const c of clients) failures += await runClient(c, values.trigger as string);
+	if (values.resume && clients.length !== 1) throw new Error("--resume needs exactly one --client");
+	for (const c of clients) failures += await runClient(c, values.trigger as string, values.resume);
 	console.log(failures ? `\n${failures} run(s) failed.` : "\nAll runs succeeded.");
 	if (failures) process.exitCode = 1;
 }
