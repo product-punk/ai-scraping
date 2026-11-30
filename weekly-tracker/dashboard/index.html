@@ -194,6 +194,28 @@ table.tight td { padding: 8px 6px; }
 .rank .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rank .v { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .rank .dd2 { font-family: var(--mono); font-size: 13px; min-width: 56px; text-align: right; }
+/* Competitor switch + client-declared tag */
+.seg { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 10px; flex-wrap: wrap; }
+.seg button { border: 0; background: transparent; color: var(--muted); font: 500 12px var(--sans); padding: 6px 10px; border-radius: 8px; cursor: pointer; min-height: 32px; }
+.seg button:hover { color: var(--ink); }
+.seg button.on { background: var(--brand-soft); color: var(--brand); box-shadow: inset 0 0 0 1px var(--brand); font-weight: 600; }
+.tag.decl { border-color: var(--brand-2, var(--brand)); color: var(--brand-2, var(--brand)); }
+.rank-head, .sec-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.sec-head > div:first-child { flex: 1 1 360px; min-width: 0; }
+.sec-head > .seg { flex: none; }
+.rank-head .seg { margin-top: -4px; }
+.big .of { font: 500 15px var(--sans); color: var(--muted); }
+.rank li.me .nm { font-weight: 600; }
+.rank .nm { display: flex; align-items: center; min-width: 0; }
+.rank .nm .nmt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.rank .nm .tag, .rank .nm .owned { flex: none; margin-left: 6px; }
+table.winners td:nth-child(2) { white-space: nowrap; }
+td .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+td.kw { min-width: 150px; }
+td.kw .kwp { display: block; font-weight: 500; }
+td.kw .kwm { color: var(--muted); font-size: 12px; cursor: help; border-bottom: 1px dotted var(--muted); margin-right: 6px; }
+td.kw .tag { margin-left: 0; }
+.kwsel { width: calc(100% - 20px); margin: 4px 10px 8px; padding: 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--card, transparent); color: var(--ink); font: inherit; font-size: 13px; }
 .owned { font-size: 11px; padding: 1px 8px; border-radius: 999px; background: var(--chip); color: var(--muted); margin-left: 8px; }
 
 /* Alerts */

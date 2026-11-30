@@ -26,7 +26,9 @@ User input: $ARGUMENTS
 3. Save it: `node weekly-tracker/scripts/client.ts upsert weekly-tracker/clients/<slug>.json`. A new client automatically gets a dashboard login (username = slug, random 16-char password, printed once; only a bcrypt hash is stored). Give the user the URL, username and password, and suggest sending the password separately. Its weekly switch starts **off**.
 4. Brand the dashboard: `node weekly-tracker/scripts/brand.ts --client <slug> --dry-run`, then without `--dry-run`. It scrapes the site's icon (stored in Supabase Storage) and colours (stored in `profile.branding`). Download the icon URL it reports and look at it, and tell the user the hex codes picked. If the icon is wrong or the colours look off (or the site blocks scraping), re-run with `--icon <url>` or `--icon-file <path>` (e.g. a square crop of the site's SVG logo when the only icon is tiny) and/or `--primary "#hex" --accent "#hex"`.
 5. Client categories: propose 6-10 `profile.client_categories` for the client's industry (each `{ "name", "site_type" }`, site type from the 16 in `categorise-instructions.md`, always ending with `{ "name": "Other", "site_type": "Other" }`), get the user's OK, save with `client.ts upsert`. Without them a client's domains can't be categorised. Trucker Path's list is a good model (carriers vs agencies & brokers vs comparison sites, trade media, government & regulators, associations, platforms, forums).
-6. Tell the user the weekly cost: prompts × (~$0.004 ChatGPT + ~$0.01 OpenAI if enabled) + answers × ~$0.003 sentiment, per Monday.
+6. Keywords (optional, only from the user's own keyword research, never AIO/SEO keyword lists): per prompt in `prompt_tags`, `keyword` = primary keyword and `keywords` = all of that prompt's keywords (primary first). Several prompts may share a keyword. The dashboard then shows a Keyword column, a keyword filter and "Visibility by keyword"; without them those stay hidden.
+7. Competitor categories: set `profile.competitor_categories` to the client categories whose sites are competitors (e.g. `["Law firms & solicitors"]`, `["Insurance carriers", "Insurance agencies & brokers"]`), tell the user which ones, and save with `client.ts upsert`. Competitor discovery uses them (see `competitors` below).
+8. Tell the user the weekly cost: prompts × (~$0.004 ChatGPT + ~$0.01 OpenAI if enabled) + answers × ~$0.003 sentiment, per Monday.
 
 ## run — scrape now instead of waiting for Monday
 
@@ -43,6 +45,18 @@ The cloud workflow does this itself: after each scrape, headless Claude Code (`c
 2. `node weekly-tracker/scripts/categorise.ts --client <slug> --export` writes `weekly-tracker/exports/<slug>/categories-todo.json`.
 3. Categorise every domain yourself, following `weekly-tracker/scripts/categorise-instructions.md` exactly (judge the site, not the page; domain first, title narrows; one of the 16 site types; one of the client's categories, using "Other" only when nothing fits honestly). Write `categories-done.json` next to the to-do file as `{ "<domain>": { "site_type": "...", "category": "..." } }`.
 4. `node weekly-tracker/scripts/categorise.ts --client <slug> --save weekly-tracker/exports/<slug>/categories-done.json`. It refuses the whole file if any label isn't valid, so fix and re-save. Confirm `--status` shows 0, and tell the user the split per category.
+
+## competitors: competitors found in the answers (after every categorise step)
+
+The client's own list (`competitors` in the client JSON, shown as **Client-declared**) is never the whole picture. After each scrape, competitors the answers rank or cite are added as **found** competitors (`declared: false` in `clients.competitors`), so every metric and the dashboard's "Who's winning in AI answers" view cover the real field. Same for every client. The cloud workflow does this with headless Claude Code after categorisation; locally, or when the workflow warns:
+
+1. `node weekly-tracker/scripts/competitors.ts --client <slug> --status` (needs `profile.competitor_categories`; without them only ranked-list names are reviewed).
+2. `--export` writes `weekly-tracker/exports/<slug>/competitors-todo.json`.
+3. Review it yourself following `weekly-tracker/scripts/competitors-instructions.md` (real competitors only, distinctive names/aliases, domains only from the file; every candidate placed or rejected). Write `competitors-done.json` next to it.
+4. `--save weekly-tracker/exports/<slug>/competitors-done.json`. It refuses the whole file on any problem; fix and re-save. It then re-checks named/cited for every stored answer (no API cost). Tell the user the top new competitors.
+
+- `client.ts upsert` keeps found competitors and added spellings; the client JSON only holds the declared list. Rejected candidates are remembered in `profile.competitor_review.rejected` and not proposed again (edit that list to reconsider one).
+- `--recompute` re-checks stored answers after hand edits to competitors. Found competitors get tone/list-rank sentiment from the next scored batch; re-scoring old batches costs ~$0.003 per answer, so ask first.
 
 ## sentiment: tone, positioning and list rank (the dashboard's Sentiment tab)
 
@@ -93,6 +107,8 @@ Global off always wins: a client who switched on sees "On · paused by your acco
 - `node weekly-tracker/scripts/client.ts weekly <slug> on|off` (also `pause`/`resume`): switched-off clients are skipped on Mondays; history and dashboard are kept.
 
 ## Schema changes
+
+Before editing data with SQL (or changing the schema), read `weekly-tracker/docs/supabase-schema.md`: never assign a whole jsonb column, merge with `||` or `jsonb_set`, run its section 5 checks before commit, and keep it updated with every migration.
 
 Schema lives in `weekly-tracker/supabase/migrations/` (Supabase project `ai-visibility-tracker`, ref `mwqpyqkfwszrwwbuonxr`, already linked). Change it only by adding a new migration file, and only when the user asks for a schema change. Then, from `weekly-tracker/`, with `SUPABASE_DB_PASSWORD` exported from `.env`:
 

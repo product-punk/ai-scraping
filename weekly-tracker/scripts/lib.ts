@@ -25,7 +25,14 @@ export interface Competitor {
 	name: string;
 	domains: string[];
 	aliases?: string[];
+	/** false = found in the answers by scripts/competitors.ts; absent/true = the client gave it to us. */
+	declared?: boolean;
+	/** For found competitors: the date they were added. */
+	since?: string;
 }
+
+/** Competitors the client named themselves (older rows have no flag and count as declared). */
+export const isDeclared = (c: Competitor) => c.declared !== false;
 
 export interface Client {
 	id: string;

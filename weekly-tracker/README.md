@@ -4,8 +4,13 @@ Every Monday, scrape each client's prompts in ChatGPT (via DataForSEO, country-t
 
 This is separate from the ad-hoc skills (`/adhoc-chatgpt`, `/adhoc-google-ai-overview`), which keep writing to the local Elmo Postgres and Excel files. Day-to-day use goes through the `/weekly-tracker` command.
 
-```
-GitHub Actions (Mon 06:00 UTC) ─► scripts/run-weekly.ts ─► Supabase ─► Netlify dashboard (username + password)
+```mermaid
+flowchart LR
+    GH["GitHub Actions<br/>Mon 06:00 UTC"] --> S1["run-weekly.ts<br/>scrape + sentiment"]
+    S1 --> S2["categorise.ts<br/>Claude Code"]
+    S2 --> S3["competitors.ts<br/>Claude Code"]
+    S1 & S2 & S3 --> DB[(Supabase)]
+    DB --> UI["Netlify dashboard<br/>username + password"]
 ```
 
 ## One-time setup
@@ -27,17 +32,22 @@ GitHub Actions (Mon 06:00 UTC) ─► scripts/run-weekly.ts ─► Supabase ─�
 
 ## Data model
 
-- `clients` holds the setup: prompts, competitors, country, weekly on/off switch (`active`), branding.
+- `clients` holds the setup: prompts, competitors, country, weekly on/off switch (`active`), branding. `competitors` holds both the **client-declared** list (from the client JSON) and competitors **found in the answers** (`declared: false`), see below.
 - `dashboard_users` / `dashboard_sessions`: logins (bcrypt) tied to one client each, and 12-hour sessions (stored hashed).
 - `batches` has one row per scrape of one client, such as each Monday. The dashboard compares the latest batch with the one before it.
 - `runs` has one row per prompt × engine. It stores `brand_mentioned` (the name appears in the answer text), `brand_cited` (the client's site is a source), the competitor equivalents, and the full answer.
 - `citations` and `search_results` hold sources and fan-out pages per run.
 - `run_sentiment` has one row per answer, written by `scripts/sentiment.ts` (gpt-5-mini) right after each scrape or import. For every tracked brand the answer names, it stores the tone (positive, neutral or negative), per-aspect tones, positioning labels (a core set plus `clients.profile.sentiment_labels`), verbatim quotes with the sources cited next to them, and short phrases. It also stores the brand's rank when the answer is a ranked list. The dashboard's Sentiment tab reads it.
+- `clients.prompt_tags` holds per-prompt tags: intent, offering, location, product and, when the client has keyword research, `keyword` (primary) and `keywords` (all). Several prompts can track one keyword; the dashboard groups them in the Prompts table and adds a keyword filter and "Visibility by keyword".
 - `insights` has one row per analysed batch, written by the `aeo-data-analysis` skill through `/weekly-tracker insights <slug>`. It stores a headline, summary, metrics, findings, actions, competitor notes and outreach targets. `clients.profile` and `clients.prompt_tags` hold the skill's setup answers (business type, offerings, brand colours, each prompt's offering and intent) so the weekly analysis only asks you to confirm them.
 
 - Citation categories live in `clients.profile`: `client_categories` (the client's own list, each under one of the domain-categorising-agent's fixed 16 site types), `domain_categories` (domain → client category), `domain_site_types` (domain → site type) and `category_order`. They are assigned by Claude Code, never an API model: headless `claude -p` in the workflow right after each scrape (repo secret `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`), or `/weekly-tracker categorise <slug>` locally. Brief: `scripts/categorise-instructions.md`. Uncategorised domains show as "Other", never "Unclassified".
 
-Weekly loop: GitHub Actions scrapes on Monday and categorises new citation domains, then you run `/weekly-tracker insights <slug>`, which exports, analyses, saves to Supabase, and updates the dashboard.
+- Competitor discovery: after categorisation, Claude Code reviews brands in the answers' ranked lists and cited domains in the client's `profile.competitor_categories`, and `scripts/competitors.ts` adds the real competitors as found ones and re-checks every stored answer. All metrics count every competitor; the dashboard tags declared ones and ranks everyone by **AI presence** (average of named, cited and top-3 list rates). Full logic and diagrams: [`docs/competitor-discovery.md`](docs/competitor-discovery.md).
+
+Weekly loop: GitHub Actions scrapes on Monday, categorises new citation domains and finds new competitors, then you run `/weekly-tracker insights <slug>`, which exports, analyses, saves to Supabase, and updates the dashboard.
+
+Every table, column and JSON field, which ones the dashboard reads, and safe SQL recipes for editing without breaking it: [`docs/supabase-schema.md`](docs/supabase-schema.md). Read it before running SQL by hand.
 
 The tables are locked with row-level security. The browser can only call `dashboard_login`, `dashboard_logout`, `client_dashboard(session)` and `client_run_detail(session, run_id)`. Data comes back only for the signed-in user's client. Five wrong passwords lock a username for 15 minutes.
 

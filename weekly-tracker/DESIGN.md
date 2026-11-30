@@ -105,9 +105,11 @@ These must stay identical to the aeo-data-analysis skill:
 
 - **Visibility:** answers naming the brand ÷ answers.
 - **Cited rate:** answers citing the brand's domain ÷ answers.
-- **Share of voice:** brand mentions ÷ (brand + tracked competitor mentions).
+- **Share of voice:** brand mentions ÷ (brand + every competitor's mentions, client-declared and found).
 - **Citation share:** brand-domain citations ÷ all citations.
-- **Citation SOV:** brand citations ÷ (brand + tracked competitor citations).
+- **Citation SOV:** brand citations ÷ (brand + every competitor's citations).
+- **AI presence:** (named rate + cited rate + top-3-in-a-list rate) ÷ 3. The Overview's headline metric by default; a switch shows the Visibility score instead. Ranks "Who's winning in AI answers". It can differ from the visibility rank, which counts naming only. See [`docs/competitor-discovery.md`](docs/competitor-discovery.md).
+- **Client-declared** competitors carry a tag; found ones don't. The "All competitors / Client-declared" switch filters rows, never the metrics.
 - **Fan-out referral:** surfaced search results that the answer went on to cite.
 - Headline visibility and SOV use **commercial** prompts. Branded and comparison prompts are reported separately.
 

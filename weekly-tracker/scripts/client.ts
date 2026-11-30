@@ -10,7 +10,7 @@
 //   node weekly-tracker/scripts/client.ts admin add <username> [password]   # owner login for <DASHBOARD_URL>/admin
 //   node weekly-tracker/scripts/client.ts admin reset <username> [password] # new password, signs that admin out
 import { readFileSync } from "node:fs";
-import { type Client, env, sb } from "./lib.ts";
+import { type Client, type Competitor, env, isDeclared, sb } from "./lib.ts";
 
 const [cmd, arg] = process.argv.slice(2);
 
@@ -37,6 +37,25 @@ async function setUser(clientSlug: string, username: string, given?: string) {
 	console.log(`Dashboard login for ${clientSlug}:\n  URL:      ${DASHBOARD}\n  Username: ${username.toLowerCase()}\n  Password: ${password}\n(Shown once; only a hash is stored. Any existing sessions for this user were signed out.)`);
 }
 
+/**
+ * The file holds the client-declared competitors. Competitors found in the answers
+ * (declared=false, added by competitors.ts) and spellings/websites added to declared ones are kept.
+ */
+async function mergeCompetitors(slug: string, fromFile: Competitor[]): Promise<Competitor[]> {
+	const [cur] = await sb<{ competitors: Competitor[] }[]>("GET", `clients?select=competitors&slug=eq.${encodeURIComponent(slug)}`);
+	const stored = cur?.competitors ?? [];
+	const key = (n: string) => n.trim().toLowerCase();
+	const declared = fromFile.map((c) => {
+		const old = stored.find((s) => isDeclared(s) && key(s.name) === key(c.name));
+		const aliases = [...new Set([...(c.aliases ?? []), ...(old?.aliases ?? [])])];
+		const domains = [...new Set([...(c.domains ?? []), ...(old?.domains ?? [])])];
+		return { ...c, aliases, domains, declared: true };
+	});
+	const names = new Set(declared.map((c) => key(c.name)));
+	const found = stored.filter((s) => !isDeclared(s) && !names.has(key(s.name)));
+	return [...declared, ...found];
+}
+
 async function upsert(file: string) {
 	const cfg = JSON.parse(readFileSync(file, "utf8"));
 	for (const k of ["slug", "name", "domain", "prompts"]) {
@@ -50,7 +69,7 @@ async function upsert(file: string) {
 		name: cfg.name,
 		domain: cfg.domain.replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, ""),
 		aliases: cfg.aliases ?? [],
-		competitors: cfg.competitors ?? [],
+		competitors: await mergeCompetitors(cfg.slug, cfg.competitors ?? []),
 		prompts: cfg.prompts,
 		location_code: cfg.location_code ?? 2840,
 		language_code: cfg.language_code ?? "en",

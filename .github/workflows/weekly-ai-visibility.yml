@@ -78,3 +78,29 @@ jobs:
               --model sonnet --allowedTools "Read,Write" --permission-mode acceptEdits --max-turns 30
             node weekly-tracker/scripts/categorise.ts --client "$slug" --save "weekly-tracker/exports/$slug/categories-done.json"
           done
+      # Competitors the client didn't list: headless Claude Code reviews brands in the answers'
+      # ranked lists and cited sites in the client's competitor categories, following
+      # weekly-tracker/scripts/competitors-instructions.md, then every stored answer is re-checked.
+      # Runs after categorisation (it needs the new domains' categories). Same credentials as above.
+      - name: Find competitors in the answers (Claude Code)
+        if: ${{ success() && inputs.dry_run != true }}
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CLIENT: ${{ inputs.client }}
+        run: |
+          pending=$(node weekly-tracker/scripts/competitors.ts --pending ${CLIENT:+--client "$CLIENT"})
+          if [ -z "$pending" ]; then echo "No new competitor candidates."; exit 0; fi
+          if [ -z "$CLAUDE_CODE_OAUTH_TOKEN$ANTHROPIC_API_KEY" ]; then
+            echo "::warning::New competitor candidates for: $pending. Add CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY to review them here; until then run /weekly-tracker competitors locally."
+            exit 0
+          fi
+          command -v claude >/dev/null || npm install -g @anthropic-ai/claude-code
+          for slug in $pending; do
+            node weekly-tracker/scripts/competitors.ts --client "$slug" --export
+            claude -p "Follow weekly-tracker/scripts/competitors-instructions.md exactly. To-do file: weekly-tracker/exports/$slug/competitors-todo.json. Write weekly-tracker/exports/$slug/competitors-done.json and nothing else." \
+              --model sonnet --allowedTools "Read,Write" --permission-mode acceptEdits --max-turns 40
+            node weekly-tracker/scripts/competitors.ts --client "$slug" --save "weekly-tracker/exports/$slug/competitors-done.json" || echo "::warning::$slug: competitor review not saved (see above); run /weekly-tracker competitors locally."
+          done
