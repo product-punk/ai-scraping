@@ -6,7 +6,8 @@ This is separate from the ad-hoc skills (`/adhoc-chatgpt`, `/adhoc-google-ai-ove
 
 ```mermaid
 flowchart LR
-    GH["GitHub Actions<br/>Mon 06:00 UTC"] --> S1["run-weekly.ts<br/>scrape + sentiment"]
+    GH["GitHub Actions<br/>Mon 06:00 UTC"] --> S1
+    AD["/admin extra run<br/>(now or at a set time)"] -->|"Supabase → workflow_dispatch"| S1["run-weekly.ts<br/>scrape + sentiment"]
     S1 --> S2["categorise.ts<br/>Claude Code"]
     S2 --> S3["competitors.ts<br/>Claude Code"]
     S1 & S2 & S3 --> DB[(Supabase)]
@@ -28,7 +29,8 @@ flowchart LR
    ```
    This creates the client's first dashboard login and prints its username and password once.
 4. **GitHub secrets.** In repo Settings → Secrets → Actions, add `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `DATAFORSEO_LOGIN`, `DATAFORSEO_PASSWORD` and `OPENAI_API_KEY`.
-5. **Netlify.** Import the repo and set the base directory to `weekly-tracker`. Build settings come from `netlify.toml`. Set the env vars `SUPABASE_URL` and `SUPABASE_ANON_KEY` (the publishable/anon key).
+5. **Runner token (for extra runs from `/admin`).** Supabase starts the GitHub workflow for one client. Create a fine-grained GitHub token for this repo only with **Actions: read and write**, then `pbpaste | node scripts/client.ts runner token` (stored in Supabase Vault). Check with `node scripts/client.ts runner status`.
+6. **Netlify.** Import the repo and set the base directory to `weekly-tracker`. Build settings come from `netlify.toml`. Set the env vars `SUPABASE_URL` and `SUPABASE_ANON_KEY` (the publishable/anon key).
 
 ## Data model
 
@@ -59,7 +61,8 @@ Commands also cover `scripts/brand.ts` (scrape a client's icon and colours) and 
 
 ## Notes
 
-- Weekly switches: the global master switch is `settings.weekly_scrape_enabled` (owner only, `client.ts global on|off|status`). Each client's own switch is `clients.active`, which clients flip from the dashboard (logged in `weekly_toggle_log`). Scheduled runs need both; global off always wins.
+- Weekly switches: the global master switch is `settings.weekly_scrape_enabled` (owner only, `client.ts global on|off|status`). Each client's own switch is `clients.active`, which clients flip from the dashboard (logged in `weekly_toggle_log`). Monday runs need both; global off always wins. Extra runs from `/admin` ignore both switches.
 - Client JSON files are gitignored because this repo is public. Supabase is the source of truth.
+- Admin page (`/admin/`): add a client (fill the form or upload the client's prompt-library workbook), edit its details, add/remove/restore prompts, and start an extra run now or at a set time when a client asks. The Monday scrape is unchanged. How extra runs are started and tracked: [`docs/supabase-schema.md`](docs/supabase-schema.md) ("Extra runs started from /admin").
 - GitHub turns off scheduled workflows in public repos after 60 days with no commits. If that happens, re-enable the workflow in the Actions tab.
 - Free Supabase projects pause after a week of inactivity. The weekly write normally keeps the project active.

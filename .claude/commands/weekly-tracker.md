@@ -19,6 +19,8 @@ User input: $ARGUMENTS
 
 ## add — add or update a client
 
+Admins can also do this on `/admin` (+ Add client: form or upload of the client's prompt-library workbook; Edit details on a client page). Both write the same `clients` row. After a client exists, Supabase is the source of truth for prompts: `client.ts upsert` keeps stored prompts unless `--replace-prompts`.
+
 1. Collect in ONE message whatever is missing: **brand name**, **domain**, **prompts** (each ≤ 500 chars; always from the user, see the rule above), **country** (default US). Optional: aliases, competitors (`Name:domain`), language (default `en`), whether to include the OpenAI API comparison (default yes).
    - Country → DataForSEO `location_code`: US 2840, UK 2826, Canada 2124, Australia 2036, India 2356, Germany 2276, France 2250, Spain 2724, Ireland 2372. ChatGPT geo is country-level only (DataForSEO lists all supported countries at `ai_optimization/chat_gpt/llm_scraper/locations`).
    - If the user says to detect competitors from citations: run a one-off `node weekly-tracker/scripts/run-weekly.ts --client <slug>` after saving without competitors, then read the cited/search-result domains for that batch from Supabase, propose the insurers/vendors (exclude media, government, directories), and save again with them.
@@ -33,7 +35,7 @@ User input: $ARGUMENTS
 ## run — scrape now instead of waiting for Monday
 
 - Preview first: `node weekly-tracker/scripts/run-weekly.ts [--client <slug>] --dry-run` and show the estimated cost. If it's more than ~$1, confirm before spending.
-- Run in the cloud (preferred, same as Monday): `gh workflow run weekly-ai-visibility.yml -f client=<slug>` (blank = all). Then `gh run watch` or `gh run list --workflow weekly-ai-visibility.yml -L 1`.
+- Run in the cloud (preferred): the Run now button on `/admin` (tracked in `run_requests`), or `gh workflow run weekly-ai-visibility.yml -f client=<slug>` (blank = all; not tracked on `/admin`). Then `gh run watch` or `gh run list --workflow weekly-ai-visibility.yml -L 1`.
 - Or run locally: `node weekly-tracker/scripts/run-weekly.ts [--client <slug>]`.
 - A manual run creates its own batch; the dashboard compares each batch with the one before it. Avoid several runs in the same week unless the user wants that.
 
@@ -83,7 +85,7 @@ Run after Monday's batch lands (check with `gh run list --workflow weekly-ai-vis
 1. **Global (owner only):** `settings.weekly_scrape_enabled` in Supabase. Unless it is on, the Monday run exits before any API call. Clients can't change it. Change it only when the user explicitly asks.
 2. **Per client:** `clients.active`. **Clients flip their own** from the dashboard ("Weekly updates" in the top bar; each flip is logged in `weekly_toggle_log`). You can also flip one with `client.ts weekly <slug> on|off`. New clients start off.
 
-Global off always wins: a client who switched on sees "On · paused by your account team", their choice is kept, and they're included from the first Monday after the global switch goes on. Manual `run --client <slug>` ignores both switches.
+Global off always wins: a client who switched on sees "On · paused by your account team", their choice is kept, and they're included from the first Monday after the global switch goes on. Extra runs from `/admin` (Run now, or a one-off time; Supabase starts the workflow for that client) and manual `run --client <slug>` ignore both switches. `node weekly-tracker/scripts/client.ts runner status` shows whether Supabase can start GitHub runs (token set, dispatcher on, recent requests).
 
 - `schedule status`: `node weekly-tracker/scripts/client.ts global status` shows the global state, which clients are switched on (waiting, if global is off), the cost per Monday and the latest toggles. Also run `gh workflow list --repo product-punk/ai-scraping` to confirm the workflow exists.
 - `schedule on` / `schedule off`: `node weekly-tracker/scripts/client.ts global on|off`. Show `global status` (who's waiting and the weekly cost) before turning it on.

@@ -50,7 +50,7 @@ The page calls security-definer functions:
 | `client_dashboard(session)` | every page load | the whole payload below |
 | `client_run_detail(session, run_id)` | prompt row click | answer `text_content`, `web_queries`, `search_results` |
 | `client_set_weekly(session, enabled)` | account menu | the client's weekly switch |
-| `admin_*` | `/admin/` page | owner overview and switches |
+| `admin_*` | `/admin/` page | overview, switches, password resets; add/edit a client with its first login (`admin_save_client`, every field of `clients/<slug>.json`); per client (`admin_client`): prompts (`admin_prompts`), Run now (`admin_request_run`), one-off runs (`admin_save_schedule`, `admin_delete_schedule`) |
 
 `client_dashboard(session)` payload. These are the only client fields the dashboard can see:
 
@@ -61,7 +61,8 @@ client: name, domain, competitors, location_code, prompts, prompt_tags,
         domain_categories  ← profile.domain_categories
         category_order     ← profile.category_order
         domain_site_types  ← profile.domain_site_types
-        weekly: { enabled ← clients.active, global ← settings.weekly_scrape_enabled }
+        weekly: { enabled ← clients.active, global ← settings.weekly_scrape_enabled,
+                  next_run ← earliest enabled weekly run_schedules.next_run_at }
 batches:   last 52 batches (id, trigger, started_at, runs_expected, runs_failed)
 runs:      id, batch_id, prompt, provider, model_version, brand_mentioned, brand_cited,
            competitors_mentioned, competitors_cited, created_at   (no answer text)
@@ -88,8 +89,9 @@ Legend for **Dashboard**: ● read directly, ○ used by scripts only, – inter
 | `domain` | text | | upsert | ● | bare domain (rule 6) |
 | `aliases` | text[] | `{}` | upsert | ○ | other spellings the scraper matches (`Hartley Lane & Co`) |
 | `competitors` | jsonb array | `[]` | upsert (declared), `competitors.ts` (found) | ● | shape in 3.1 |
-| `prompts` | text[] | `{}` | upsert | ● | exact prompt text; order = table order |
-| `prompt_tags` | jsonb object | `{}` | upsert | ● | keyed by exact prompt text, shape in 3.3 |
+| `prompts` | text[] | `{}` | `/admin` (`admin_prompts`), first upsert | ● | active prompts, exact text; order = table order. After the first upsert Supabase is the source of truth: `upsert` keeps them unless `--replace-prompts` |
+| `archived_prompts` | text[] | `{}` | `/admin` | – | removed prompts: not scraped, past answers stay; Restore moves one back |
+| `prompt_tags` | jsonb object | `{}` | upsert (merged per prompt), `/admin` (form, workbook upload, keyword) | ● | keyed by exact prompt text, shape in 3.3 |
 | `location_code` | integer | 2840 | upsert | ● | DataForSEO country (2372 Ireland, 2356 India, 2840 US) |
 | `language_code` | text | `en` | upsert | ○ | |
 | `include_openai` | boolean | true | upsert | ○ | also scrape the OpenAI API |
@@ -173,6 +175,36 @@ domains, rebuild them with `node scripts/competitors.ts --client <slug> --recomp
 | `admin_users` / `admin_sessions` | same pattern for the owner `/admin/` page | `client.ts admin …` |
 | `settings` | `key` PK, `value` jsonb, `updated_at`, `updated_by` | `weekly_scrape_enabled` = global master switch (`true`/`false`) |
 | `weekly_toggle_log` | `id`, `client_id`, `username`, `enabled`, `created_at` | audit trail of client switch flips |
+| `admin_log` | `id`, `created_at`, `admin`, `client_id`, `action` (`client.create/update`, `prompts.add/archive/restore/forget`, `run.manual`, `schedule.save/delete`), `detail` jsonb | who changed what on `/admin` |
+
+`settings.github_dispatch` = `{"repo","workflow","ref"}`: where Supabase sends `workflow_dispatch`. The GitHub token is in
+Supabase Vault as `github_dispatch_token` (set with `pbpaste | node scripts/client.ts runner token`, check with `runner status`).
+
+### Extra runs started from /admin (`run_requests`, `run_schedules`)
+
+The Monday scrape stays a cron in the GitHub workflow (both switches apply). On top of it, an admin can start an
+extra run for one client when the client asks: **Run now**, or a one-off run at a set time. Supabase calls the workflow
+for that client (pg_net → GitHub `workflow_dispatch`, inputs `client`, `request_id`); the workflow reports back with
+`scripts/run-request.ts`. pg_cron job `dispatch-ai-visibility-runs` runs `dispatch_runs()` every 5 minutes to start
+due one-off runs and to check GitHub's answers.
+
+```mermaid
+flowchart LR
+    CR["GitHub cron<br/>Mon 06:00 UTC"] --> GH
+    A["/admin Run now"] --> RQ[(run_requests<br/>queued)]
+    SC[("run_schedules<br/>one-off times")] -->|"pg_cron every 5 min<br/>dispatch_runs()"| RQ
+    RQ -->|"dispatch_run_request()<br/>pg_net + Vault token"| GH["GitHub Actions<br/>weekly-ai-visibility.yml"]
+    GH -->|"run-request.ts start / finish"| RQ
+    GH --> DB[(batches, runs, …)]
+```
+
+| Table | Column | Notes |
+|---|---|---|
+| `run_schedules` | `id`, `client_id`, `run_at`, `note`, `pending`, `fired_at`, `created_by`, `created_at` | one-off extra runs; `pending` turns false when the run is handed to `run_requests` |
+| `run_requests` | `id`, `client_id`, `source` (`manual`/`once`), `schedule_id`, `requested_by`, `status`, `message`, `net_request_id`, `gh_run_url`, `batch_id`, `created_at`, `dispatched_at`, `started_at`, `finished_at` | status: `queued` → `dispatched` (GitHub called) → `running` → `done` / `failed` / `skipped`. One active request per client (unique index). Dispatched > 30 min or running > 4 h becomes `failed` |
+
+Extra runs ignore both weekly switches; their batch has `trigger = 'manual'` and shows on the client
+dashboard like any other scrape.
 
 ## 3. JSON shapes
 
@@ -350,6 +382,8 @@ client JSON too, or the next upsert adds the old name back.
 
 ### 4.7 Fix the text of a prompt (avoid if you can)
 
+To add or remove prompts, use `/admin` (Remove keeps history). Only use this recipe to fix a typo while keeping history.
+
 Changing a prompt starts a new history line. Older runs keep the old text. To correct a typo
 and keep history, change all three places in one transaction:
 
@@ -365,7 +399,7 @@ where client_id = (select id from clients where slug = 'acme') and prompt = 'old
 commit;
 ```
 
-Mirror it in `clients/<slug>.json`.
+Also fix it in `archived_prompts` if it's there. The JSON file no longer overwrites prompts, so mirroring it is optional.
 
 ### 4.8 Set one prompt's keyword
 
@@ -378,7 +412,7 @@ set prompt_tags = jsonb_set(jsonb_set(prompt_tags,
 where slug = 'hartley-lane' and prompt_tags ? '<exact prompt text>';
 ```
 
-Better: edit `clients/<slug>.json` and run `client.ts upsert` (it replaces `prompt_tags` from the file).
+Better: add the prompt again on `/admin` with the keyword, or edit `clients/<slug>.json` and run `client.ts upsert` (file tags win per prompt; others are kept).
 
 ### 4.9 Remove a bad scrape
 
