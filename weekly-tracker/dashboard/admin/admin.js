@@ -1,14 +1,19 @@
-// Owner-only admin page: every client's dashboard status, logins, last scrape and both
-// weekly switches. Data comes from security-definer RPCs gated by an admin session
-// (migration 20261129000000_admin.sql); the browser never sees table rows directly.
+// Admin page: every client's dashboard status, logins, last scrape and both weekly
+// switches, plus a per-client view (#client=<slug>) to add/remove prompts and start an
+// extra run (now or at a set time) when a client asks. The Monday scrape is unchanged. Data comes from security-definer RPCs gated by an admin
+// session (migrations 20261129000000_admin.sql and 20261203000000_admin_runs.sql); the
+// browser never sees table rows directly. Runs are started by Supabase, which calls the
+// GitHub workflow; this page only creates the request and shows its status.
 
 const COST = { chatgpt: 0.004, openai: 0.01, sentiment: 0.003 }; // same as scripts/run-weekly.ts
 const SOURCES = { "chatgpt-scraped": "Live ChatGPT", "openai-api": "OpenAI API" };
-const REGIONS = { 2840: "US", 2826: "UK", 2124: "Canada", 2036: "Australia", 2356: "India", 2276: "Germany", 2250: "France", 2724: "Spain" };
+const REGIONS = { 2840: "US", 2826: "UK", 2124: "Canada", 2036: "Australia", 2356: "India", 2276: "Germany", 2250: "France", 2724: "Spain", 2372: "Ireland" };
 const KEY = "aeo-admin-session";
 const S = { q: "", weekly: "all", status: "all" };
 let SESSION = null;
 let DATA = null;
+let CLIENT = null; // admin_client payload for the open client view
+let POLL = null;
 
 const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -53,6 +58,7 @@ const costOf = (c) => {
 	return c.prompts * (COST.chatgpt + (c.include_openai ? COST.openai : 0)) + answers * COST.sentiment;
 };
 function statusOf(c) {
+	if (c.run && ACTIVE_RUN.has(c.run.status)) return { key: "running", label: RUN_LABEL[c.run.status], cls: "info" };
 	const b = c.last_batch;
 	if (!b) return { key: "never", label: "Never scraped", cls: "off" };
 	const stale = !b.finished_at && Date.now() - new Date(b.started_at).getTime() > 3 * 3600000;
@@ -61,7 +67,36 @@ function statusOf(c) {
 	if (!DATA.global?.enabled) return { key: "paused", label: "Paused by global", cls: "warn" };
 	return { key: "active", label: "Active weekly", cls: "good" };
 }
-const STATUS_OPTS = [["all", "All statuses"], ["active", "Active weekly"], ["paused", "Paused by global"], ["off", "Weekly off"], ["failed", "Last run had problems"], ["never", "Never scraped"]];
+const STATUS_OPTS = [["all", "All statuses"], ["running", "Run in progress"], ["active", "Active weekly"], ["paused", "Paused by global"], ["off", "Weekly off"], ["failed", "Last run had problems"], ["never", "Never scraped"]];
+
+// ---------- runs and schedules ----------
+const ACTIVE_RUN = new Set(["queued", "dispatched", "running"]);
+const RUN_LABEL = { queued: "Queued", dispatched: "Sent to GitHub", running: "Running", done: "Done", failed: "Failed", skipped: "Skipped" };
+const RUN_CLS = { queued: "info", dispatched: "info", running: "info", done: "good", failed: "bad", skipped: "off" };
+const SOURCE_LABEL = { manual: "Run now", once: "Scheduled run" };
+const myTz = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch { return "UTC"; } };
+function nextMonday() {
+	const d = new Date();
+	const add = (8 - d.getUTCDay()) % 7 || 7;
+	const next = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + add, 6));
+	if (d.getUTCDay() === 1 && d.getUTCHours() < 6) next.setUTCDate(next.getUTCDate() - 7);
+	return next;
+}
+/** Next run for this client: the Monday scrape (when both switches are on) or an extra scheduled run. */
+function nextRunText(c) {
+	const monday = c.active && DATA.global?.enabled ? nextMonday().toISOString() : null;
+	const times = [c.next_once, monday].filter(Boolean).sort();
+	if (times.length) return { text: fmtDateTime(times[0]), sub: times[0] === c.next_once ? "extra run" : "Monday scrape" };
+	return { text: "-", sub: c.active ? "Monday paused by global" : "weekly switched off" };
+}
+const ERRORS = {
+	session: "Your session ended. Sign in again.", client: "That client no longer exists.", busy: "A run for this client is already in progress.",
+	no_prompts: "This client has no prompts to run.", empty: "Nothing to save: no prompts given.", too_long: "Prompts can be at most 500 characters.",
+	too_many: "A client can have at most 500 active prompts.", last_prompt: "A client needs at least one active prompt.", keyword: "Keyword is too long.",
+	run_at: "Pick a date and time.", past: "That time is in the past.", note: "Note is too long (300 characters max).",
+	schedule: "That scheduled run has already started or was removed.", action: "Unknown action.",
+};
+const errText = (e) => ERRORS[e] || e;
 
 // ---------- login ----------
 function renderLogin(msg = "") {
@@ -99,6 +134,7 @@ async function load() {
 			return renderLogin(data?.error === "session" ? "Your session ended. Sign in again." : "");
 		}
 		DATA = data;
+		if (route()) return;
 		render();
 	} catch (err) {
 		$("app").innerHTML = `<div class="card empty">Couldn't load: ${esc(err.message)}</div>`;
@@ -129,13 +165,13 @@ function render() {
 
 	$("app").innerHTML = `
 	<div class="topline"><h1>Tracker admin<small>signed in as ${esc(DATA.admin)}</small></h1>
-		<div class="actions"><button class="icon-btn" id="refresh" type="button" title="Reload data">${icon('<path d="M21 12a9 9 0 1 1-2.6-6.4M21 3v6h-6"/>')}<span>Refresh</span></button>${themeBtn()}
+		<div class="actions"><a class="btn solid add-client" href="#new">+ Add client</a><button class="icon-btn" id="refresh" type="button" title="Reload data">${icon('<path d="M21 12a9 9 0 1 1-2.6-6.4M21 3v6h-6"/>')}<span>Refresh</span></button>${themeBtn()}
 		<button class="icon-btn" id="logout" type="button" aria-label="Sign out" title="Sign out">${icon('<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>')}</button></div></div>
 
 	<div class="grid">
 		<div class="card c12 global">
 			<div><h2>Weekly scraping (all clients)</h2>
-				<p>${g.enabled ? "On: every Monday 06:00 UTC, clients switched on below are scraped." : "Off: the Monday run stops before any API call. Clients' own switches are kept."}
+				<p>${g.enabled ? "On: every Monday 06:00 UTC, clients switched on below are scraped." : "Off: the Monday run stops before any API call. Clients' own switches are kept. Extra runs from a client's page still work."}
 				${g.updated_at ? ` Last changed ${esc(fmtDateTime(g.updated_at))} by ${esc(g.updated_by || "?")}.` : ""}</p>
 				<p>${on.length} client${on.length === 1 ? "" : "s"} switched on · about <b>$${weeklyCost.toFixed(2)}</b> per Monday${g.enabled ? "" : " once this is on"}.</p></div>
 			<label class="switch big"><input type="checkbox" id="global" ${g.enabled ? "checked" : ""} aria-label="Weekly scraping for all clients"><span class="track"></span><b>${g.enabled ? "On" : "Off"}</b></label>
@@ -154,7 +190,7 @@ function render() {
 			<span class="count">${rows.length} of ${clients.length}</span>
 		</div>
 		<div class="scroll"><table>
-			<thead><tr><th>Client</th><th>Status</th><th>Dashboard logins</th><th>Started</th><th>Last scrape</th><th class="num">Prompts</th><th class="num">Competitors</th><th>Sources</th><th class="num">$/Monday</th><th>Weekly</th></tr></thead>
+			<thead><tr><th>Client</th><th>Status</th><th>Dashboard logins</th><th>Last scrape</th><th>Next run</th><th class="num">Prompts</th><th class="num">Competitors</th><th>Sources</th><th class="num">$/run</th><th>Weekly</th></tr></thead>
 			<tbody>${rows.map(rowHtml).join("") || `<tr><td colspan="10" class="empty">No clients match these filters.</td></tr>`}</tbody>
 		</table></div>
 		<div class="note">Passwords can't be shown: only a one-way hash of each password is stored. Use "Reset" to issue a new password; it is shown once and signs that user out everywhere.</div>
@@ -181,13 +217,15 @@ function rowHtml(c) {
 		? `${esc(fmtDate(b.started_at))}<div class="muted">${esc(ago(b.started_at))} · ${b.runs_saved}/${b.runs_expected} answers${b.runs_failed ? ` · <span style="color:var(--bad)">${b.runs_failed} failed</span>` : ""} · ${esc(b.trigger)}</div>`
 		: `<span class="muted">-</span>`;
 	const sources = (c.sources || []).map((s) => SOURCES[s] || s).join(", ") || "-";
+	const nx = nextRunText(c);
 	return `<tr>
-		<td class="name"><b>${esc(c.name)}</b><span class="muted">${esc(c.slug)} · ${esc(c.domain)} · ${esc(REGIONS[c.location_code] || c.location_code)}</span></td>
+		<td class="name"><a class="client-link" href="#client=${encodeURIComponent(c.slug)}"><b>${esc(c.name)}</b></a><span class="muted">${esc(c.slug)} · ${esc(c.domain)} · ${esc(REGIONS[c.location_code] || c.location_code)} · since ${esc(fmtDate(c.created_at))}</span>
+			<a class="btn sm" href="#client=${encodeURIComponent(c.slug)}">Prompts and extra runs</a></td>
 		<td><span class="pill ${st.cls}">${esc(st.label)}</span>${c.last_toggle ? `<div class="muted">${c.last_toggle.enabled ? "on" : "off"} by ${esc(c.last_toggle.username)}, ${esc(ago(c.last_toggle.created_at))}</div>` : ""}</td>
 		<td>${users}</td>
-		<td>${esc(fmtDate(c.created_at))}</td>
 		<td>${last}</td>
-		<td class="num">${c.prompts}</td>
+		<td>${esc(nx.text)}<div class="muted">${esc(nx.sub)}</div></td>
+		<td class="num">${c.prompts}${c.archived ? `<div class="muted">${c.archived} removed</div>` : ""}</td>
 		<td class="num">${c.competitors}</td>
 		<td>${esc(sources)}</td>
 		<td class="num">${costOf(c).toFixed(2)}</td>
@@ -290,6 +328,292 @@ function bind() {
 		load();
 	}));
 }
+
+// ---------- client view (#client=<slug>): prompts, Run now, schedules ----------
+const routeSlug = () => { const m = location.hash.match(/^#client=([^&]+)/); return m ? decodeURIComponent(m[1]) : null; };
+/** #client=<slug> → client page, #new → add a client, #edit=<slug> → edit details (client-form.js). */
+function route() {
+	const slug = routeSlug();
+	if (slug) { openClient(slug); return true; }
+	if (location.hash === "#new") { openClientForm(null); return true; }
+	const m = location.hash.match(/^#edit=([^&]+)/);
+	if (m) { openClientForm(decodeURIComponent(m[1])); return true; }
+	return false;
+}
+const CV = { q: "", sel: new Set(), edit: null, showRemoved: false };
+
+async function call(fn, body) {
+	const res = await rpc(fn, { p_session: SESSION, ...body }).catch((err) => ({ error: err.message }));
+	if (res?.error === "session") { SESSION = null; store.set(null); renderLogin(ERRORS.session); return null; }
+	return res;
+}
+
+async function openClient(slug, { quiet = false } = {}) {
+	if (!quiet) $("app").innerHTML = `<div class="card empty">Loading…</div>`;
+	const res = await call("admin_client", { p_slug: slug });
+	if (!res) return;
+	if (res.error) { toast(errText(res.error)); location.hash = ""; return; }
+	if (CLIENT?.client.slug !== slug) Object.assign(CV, { q: "", sel: new Set(), edit: null, showRemoved: false });
+	CLIENT = res;
+	renderClient();
+	// Refresh while a run is in progress so its status moves on by itself.
+	clearTimeout(POLL);
+	if (CLIENT.requests.some((r) => ACTIVE_RUN.has(r.status))) POLL = setTimeout(() => routeSlug() === slug && openClient(slug, { quiet: true }), 15000);
+}
+
+function scheduleForm() {
+	const e = CV.edit || {};
+	const local = (iso) => { if (!iso) return ""; const d = new Date(iso); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); };
+	return `<form id="sched-form" class="sched-form">
+		<label class="fld">Date and time (your time, ${esc(myTz())})<input type="datetime-local" id="s-at" value="${esc(local(e.run_at))}" required></label>
+		<label class="fld grow">Note (optional)<input id="s-note" maxlength="300" value="${esc(e.note || "")}" placeholder="e.g. client wants fresh numbers before their board meeting"></label>
+		<div class="form-actions">${e.id ? `<button type="button" class="btn" id="s-cancel">Cancel</button>` : ""}<button type="submit" class="btn">${e.id ? "Save time" : "Schedule run"}</button></div>
+	</form>`;
+}
+
+function renderClient() {
+	const { client: c, schedules, requests, log } = CLIENT;
+	const ov = (DATA.clients || []).find((x) => x.slug === c.slug) || {};
+	const cost = costOf({ prompts: c.prompts.length, include_openai: c.include_openai });
+	const active = requests.find((r) => ACTIVE_RUN.has(r.status));
+	const q = CV.q.trim().toLowerCase();
+	const shown = c.prompts.filter((p) => !q || p.toLowerCase().includes(q) || String(c.keywords[p] || "").toLowerCase().includes(q));
+	const weeklyNote = !c.active ? "This client's weekly switch is off, so the Monday scrape skips them." : !CLIENT.global ? "The Monday scrape is paused for all clients (global switch)." : `Included in the Monday scrape (next ${fmtDateTime(nextMonday())}).`;
+
+	$("app").innerHTML = `
+	<div class="topline"><h1><a href="#" class="back" aria-label="Back to all clients">${icon('<path d="M15 18l-6-6 6-6"/>')}</a>${esc(c.name)}<small>${esc(c.domain)}</small></h1>
+		<div class="actions"><a class="btn" href="#edit=${encodeURIComponent(c.slug)}">Edit details</a><button class="icon-btn" id="refresh" type="button" title="Reload">${icon('<path d="M21 12a9 9 0 1 1-2.6-6.4M21 3v6h-6"/>')}<span>Refresh</span></button>${themeBtn()}</div></div>
+
+	<div class="grid">
+		<div class="card c12 global">
+			<div><h2>Extra run</h2>
+				<p>For a client's request, on top of the Monday scrape. Scrapes all ${c.prompts.length} active prompts${c.include_openai ? " in live ChatGPT and the OpenAI API" : " in live ChatGPT"}, scores sentiment and updates the client's dashboard as a normal scrape. Runs even when weekly scraping is off. About <b>$${cost.toFixed(2)}</b> per run.</p>
+				${active ? `<p class="live"><span class="pill ${RUN_CLS[active.status]}">${RUN_LABEL[active.status]}</span> requested ${esc(fmtDateTime(active.created_at))} by ${esc(active.requested_by)}${active.gh_run_url ? ` · <a href="${esc(active.gh_run_url)}" target="_blank" rel="noopener">GitHub log</a>` : ""}. This page refreshes by itself.</p>` : ""}</div>
+			<button class="btn solid big" id="run-now" type="button" ${active ? "disabled" : ""}>${active ? "Run in progress" : "Run now"}</button>
+		</div>
+	</div>
+
+	<div class="grid">
+		<div class="card c12">
+			<div class="sec-title"><h2>Schedule an extra run</h2>
+				<label class="switch"><input type="checkbox" id="c-weekly" ${c.active ? "checked" : ""} aria-label="Monday scrape for ${esc(c.name)}"><span class="track"></span><span>Monday scrape</span></label></div>
+			<p class="muted">${esc(weeklyNote)} Need a run at a set time instead of now? Pick it here; it starts within 5 minutes of that time.</p>
+			${schedules.length ? `<div class="scroll"><table>
+				<thead><tr><th>Runs at (your time)</th><th>Note</th><th>Added by</th><th></th></tr></thead>
+				<tbody>${schedules.map((s) => `<tr>
+					<td>${esc(fmtDateTime(s.run_at))}</td>
+					<td>${esc(s.note || "")}</td>
+					<td class="muted">${esc(s.created_by)}</td>
+					<td class="row-btns"><button class="linkbtn" type="button" data-sched-edit="${esc(s.id)}">Change time</button><button class="linkbtn danger" type="button" data-sched-del="${esc(s.id)}">Cancel run</button></td>
+				</tr>`).join("")}</tbody>
+			</table></div>` : ""}
+			${scheduleForm()}
+		</div>
+	</div>
+
+	<div class="grid">
+		<div class="card c12">
+			<div class="sec-title"><h2>Prompts <span class="muted">${c.prompts.length} active${c.archived_prompts.length ? ` · ${c.archived_prompts.length} removed` : ""}</span></h2></div>
+			<p class="muted">Changes apply from the next run. Removing a prompt stops it being scraped; its past answers stay on the dashboard and you can restore it. A prompt's wording is how answers are matched, so to reword one, remove it and add the new wording.</p>
+			<form id="add-form" class="add-form">
+				<label class="fld grow">Add prompts (one per line)<textarea id="add-text" rows="3" placeholder="Which solicitors in Riverton handle conveyancing?"></textarea></label>
+				<label class="fld">Keyword (optional)<input id="add-kw" maxlength="120" placeholder="e.g. conveyancing solicitor riverton"></label>
+				<div class="form-actions"><button type="submit" class="btn solid">Add prompts</button></div>
+			</form>
+			<div class="filters">
+				<input type="search" id="p-q" placeholder="Search prompts or keywords" value="${esc(CV.q)}" aria-label="Search prompts">
+				<span class="count">${shown.length} of ${c.prompts.length}</span>
+				<button class="btn" type="button" id="p-remove" ${CV.sel.size ? "" : "disabled"}>Remove selected (${CV.sel.size})</button>
+			</div>
+			<div class="scroll"><table class="prompts">
+				<thead><tr><th class="chk"><input type="checkbox" id="p-all" aria-label="Select all shown" ${shown.length && shown.every((p) => CV.sel.has(p)) ? "checked" : ""}></th><th>#</th><th>Prompt</th><th>Keyword</th><th></th></tr></thead>
+				<tbody>${shown.map((p) => `<tr>
+					<td class="chk"><input type="checkbox" data-sel="${esc(p)}" ${CV.sel.has(p) ? "checked" : ""} aria-label="Select prompt"></td>
+					<td class="num muted">${c.prompts.indexOf(p) + 1}</td>
+					<td>${esc(p)}</td>
+					<td class="muted">${esc(c.keywords[p] || "")}</td>
+					<td><button class="linkbtn danger" type="button" data-remove="${esc(p)}">Remove</button></td></tr>`).join("") || `<tr><td colspan="5" class="empty">No prompts match.</td></tr>`}</tbody>
+			</table></div>
+			${c.archived_prompts.length ? `<button class="linkbtn" type="button" id="toggle-removed" aria-expanded="${CV.showRemoved}">${CV.showRemoved ? "Hide" : "Show"} removed prompts (${c.archived_prompts.length})</button>
+				${CV.showRemoved ? `<div class="scroll"><table class="prompts removed"><tbody>${c.archived_prompts.map((p) => `<tr><td>${esc(p)}</td><td class="muted">${esc(c.keywords[p] || "")}</td>
+					<td class="row-btns"><button class="linkbtn" type="button" data-restore="${esc(p)}">Restore</button><button class="linkbtn danger" type="button" data-forget="${esc(p)}">Delete for good</button></td></tr>`).join("")}</tbody></table></div>` : ""}` : ""}
+		</div>
+	</div>
+
+	<div class="grid">
+		<div class="card c8">
+			<h2 class="card-h">Recent runs</h2>
+			<div class="scroll"><table>
+				<thead><tr><th>Requested</th><th>How</th><th>Status</th><th>Result</th></tr></thead>
+				<tbody>${requests.map((r) => `<tr>
+					<td>${esc(fmtDateTime(r.created_at))}<div class="muted">${esc(r.requested_by)}</div></td>
+					<td>${esc(SOURCE_LABEL[r.source] || r.source)}</td>
+					<td><span class="pill ${RUN_CLS[r.status]}">${RUN_LABEL[r.status] || esc(r.status)}</span></td>
+					<td>${esc(r.message || (r.runs_expected ? `${r.runs_saved} of ${r.runs_expected} answers` : ""))}${r.gh_run_url ? ` <a href="${esc(r.gh_run_url)}" target="_blank" rel="noopener">GitHub log</a>` : ""}</td></tr>`).join("") || `<tr><td colspan="4" class="empty">No runs requested from here yet. Last scrape: ${esc(ov.last_batch ? fmtDateTime(ov.last_batch.started_at) : "never")}.</td></tr>`}</tbody>
+			</table></div>
+		</div>
+		<div class="card c4">
+			<h2 class="card-h">Changes</h2>
+			${log.length ? `<ul class="log">${log.map((l) => `<li><time>${esc(fmtDateTime(l.created_at))}</time><span><b>${esc(l.admin)}</b> ${esc(logText(l))}</span></li>`).join("")}</ul>` : `<div class="muted">No changes yet.</div>`}
+		</div>
+	</div>`;
+	bindClient();
+}
+
+function logText(l) {
+	const d = l.detail || {};
+	const n = (d.prompts || []).length;
+	const pl = `${n} prompt${n === 1 ? "" : "s"}`;
+	switch (l.action) {
+		case "prompts.add": return `added ${pl}${d.keyword ? ` (keyword "${d.keyword}")` : ""}`;
+		case "prompts.archive": return `removed ${pl}`;
+		case "prompts.restore": return `restored ${pl}`;
+		case "prompts.forget": return `deleted ${pl} for good`;
+		case "run.manual": return "started a run";
+		case "client.create": return `added this client (${d.prompts} prompts, ${d.competitors} competitors, login ${d.username})`;
+		case "client.update": return "edited the client details";
+		case "schedule.save": return `scheduled a run for ${fmtDateTime(d.run_at)}${d.note ? ` (${d.note})` : ""}`;
+		case "schedule.delete": return `cancelled the run scheduled for ${fmtDateTime(d.run_at)}`;
+		default: return l.action;
+	}
+}
+
+async function promptAction(action, prompts, keyword) {
+	const res = await call("admin_prompts", { p_slug: CLIENT.client.slug, p_action: action, p_prompts: prompts, p_keyword: keyword ?? null });
+	if (!res) return;
+	if (res.error) return toast(errText(res.error));
+	const parts = [];
+	if (res.added?.length) parts.push(`${res.added.length} added`);
+	if (res.restored?.length) parts.push(`${res.restored.length} restored`);
+	if (res.changed?.length) parts.push(`${res.changed.length} ${{ archive: "removed", restore: "restored", forget: "deleted" }[action] || "changed"}`);
+	if (res.skipped?.length) parts.push(`${res.skipped.length} already there`);
+	toast(parts.join(", ") || "No change");
+	CV.sel.clear();
+	openClient(CLIENT.client.slug, { quiet: true });
+}
+
+async function saveSchedule(body) {
+	const res = await call("admin_save_schedule", { p_slug: CLIENT.client.slug, p_schedule: body });
+	if (!res) return false;
+	if (res.error) { toast(errText(res.error)); return false; }
+	toast(`Run scheduled for ${fmtDateTime(res.run_at)}`);
+	return true;
+}
+
+function bindClient() {
+	const slug = CLIENT.client.slug;
+	const reload = () => openClient(slug, { quiet: true });
+	document.querySelector(".back").addEventListener("click", (e) => { e.preventDefault(); location.hash = ""; });
+	$("refresh").addEventListener("click", reload);
+	$("theme").addEventListener("click", () => {
+		const next = currentTheme() === "dark" ? "light" : "dark";
+		document.documentElement.dataset.theme = next;
+		try { localStorage.setItem("aeo-dash-theme", next); } catch {}
+		renderClient();
+	});
+
+	$("run-now").addEventListener("click", async () => {
+		const c = CLIENT.client;
+		const cost = costOf({ prompts: c.prompts.length, include_openai: c.include_openai });
+		const ok = await confirmBox(`Run all ${c.prompts.length} prompts for ${c.name} now? About $${cost.toFixed(2)}. The dashboard updates when it finishes.`, "Run now");
+		if (!ok) return;
+		$("run-now").disabled = true;
+		const res = await call("admin_request_run", { p_slug: slug });
+		if (!res) return;
+		if (res.error) { toast(errText(res.error)); return reload(); }
+		toast(res.status === "failed" ? `Couldn't start: ${res.message}` : "Run requested. GitHub picks it up in a few seconds.");
+		reload();
+	});
+
+	$("c-weekly").addEventListener("change", async (e) => {
+		const want = e.target.checked;
+		e.target.disabled = true;
+		const res = await call("admin_set_client_weekly", { p_slug: slug, p_enabled: want });
+		if (!res) return;
+		if (res.error) toast(errText(res.error));
+		else toast(`${slug}: Monday scrape ${want ? "on" : "off"}`);
+		const c = (DATA.clients || []).find((x) => x.slug === slug);
+		if (c && !res.error) c.active = want;
+		reload();
+	});
+
+	// scheduled extra runs
+	$("s-cancel")?.addEventListener("click", () => { CV.edit = null; renderClient(); });
+	$("sched-form").addEventListener("submit", async (e) => {
+		e.preventDefault();
+		const v = $("s-at").value;
+		if (!v) return toast(ERRORS.run_at);
+		const c = CLIENT.client;
+		const when = new Date(v);
+		if (!CV.edit?.id) {
+			const cost = costOf({ prompts: c.prompts.length, include_openai: c.include_openai });
+			if (!(await confirmBox(`Schedule a run of all ${c.prompts.length} prompts for ${c.name} at ${fmtDateTime(when)}? About $${cost.toFixed(2)}.`, "Schedule run"))) return;
+		}
+		if (await saveSchedule({ id: CV.edit?.id || null, run_at: when.toISOString(), note: $("s-note").value.trim() || null })) { CV.edit = null; reload(); }
+	});
+	document.querySelectorAll("[data-sched-edit]").forEach((b) => b.addEventListener("click", () => {
+		CV.edit = { ...CLIENT.schedules.find((s) => s.id === b.dataset.schedEdit) };
+		renderClient();
+		$("s-at").focus();
+	}));
+	document.querySelectorAll("[data-sched-del]").forEach((b) => b.addEventListener("click", async () => {
+		const s = CLIENT.schedules.find((x) => x.id === b.dataset.schedDel);
+		if (!(await confirmBox(`Cancel the run scheduled for ${fmtDateTime(s.run_at)}?`, "Cancel run"))) return;
+		const res = await call("admin_delete_schedule", { p_id: s.id });
+		if (res?.error) toast(errText(res.error));
+		else if (res) toast("Scheduled run cancelled");
+		reload();
+	}));
+
+	// prompts
+	$("add-form").addEventListener("submit", (e) => {
+		e.preventDefault();
+		const lines = $("add-text").value.split("\n").map((l) => l.trim()).filter(Boolean);
+		if (!lines.length) return toast(ERRORS.empty);
+		promptAction("add", lines, $("add-kw").value.trim() || null);
+	});
+	$("p-q").addEventListener("input", (e) => {
+		CV.q = e.target.value;
+		const pos = e.target.selectionStart;
+		renderClient();
+		$("p-q").focus();
+		$("p-q").setSelectionRange(pos, pos);
+	});
+	$("p-all").addEventListener("change", (e) => {
+		const q = CV.q.trim().toLowerCase();
+		const c = CLIENT.client;
+		for (const p of c.prompts.filter((p) => !q || p.toLowerCase().includes(q) || String(c.keywords[p] || "").toLowerCase().includes(q))) e.target.checked ? CV.sel.add(p) : CV.sel.delete(p);
+		renderClient();
+	});
+	document.querySelectorAll("[data-sel]").forEach((el) => el.addEventListener("change", () => {
+		el.checked ? CV.sel.add(el.dataset.sel) : CV.sel.delete(el.dataset.sel);
+		$("p-remove").disabled = !CV.sel.size;
+		$("p-remove").textContent = `Remove selected (${CV.sel.size})`;
+	}));
+	$("p-remove").addEventListener("click", async () => {
+		const list = [...CV.sel];
+		if (!(await confirmBox(`Remove ${list.length} prompt${list.length === 1 ? "" : "s"}? They stop being scraped from the next run. Past answers stay, and you can restore them.`, "Remove"))) return;
+		promptAction("archive", list);
+	});
+	document.querySelectorAll("[data-remove]").forEach((b) => b.addEventListener("click", async () => {
+		if (!(await confirmBox(`Remove this prompt? It stops being scraped from the next run. Past answers stay, and you can restore it.\n\n"${b.dataset.remove}"`, "Remove"))) return;
+		promptAction("archive", [b.dataset.remove]);
+	}));
+	$("toggle-removed")?.addEventListener("click", () => { CV.showRemoved = !CV.showRemoved; renderClient(); });
+	document.querySelectorAll("[data-restore]").forEach((b) => b.addEventListener("click", () => promptAction("restore", [b.dataset.restore])));
+	document.querySelectorAll("[data-forget]").forEach((b) => b.addEventListener("click", async () => {
+		if (!(await confirmBox(`Delete this prompt for good? It leaves the removed list. Answers already collected stay on the dashboard.\n\n"${b.dataset.forget}"`, "Delete for good"))) return;
+		promptAction("forget", [b.dataset.forget]);
+	}));
+}
+
+window.addEventListener("hashchange", () => {
+	if (!SESSION) return;
+	clearTimeout(POLL);
+	if (route()) return;
+	CLIENT = null;
+	load();
+});
 
 SESSION = store.get();
 if (SESSION) load();
