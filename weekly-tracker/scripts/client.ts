@@ -9,7 +9,7 @@
 //   node weekly-tracker/scripts/client.ts user remove acme-marketing  |  user list [acme]
 //   node weekly-tracker/scripts/client.ts admin add <username> [password]   # owner login for <DASHBOARD_URL>/admin
 //   node weekly-tracker/scripts/client.ts admin reset <username> [password] # new password, signs that admin out
-//   pbpaste | node weekly-tracker/scripts/client.ts runner token   # GitHub token Supabase uses to start runs (kept in Vault)
+//   node weekly-tracker/scripts/client.ts runner token   # asks for the GitHub token, checks it with GitHub, saves it in Vault
 //   node weekly-tracker/scripts/client.ts runner status            # token set? dispatcher on? last requests
 //
 // Prompts: once a client exists, Supabase is the source of truth (admins add and remove
@@ -181,19 +181,66 @@ async function adminCmd([sub, a, b]: string[]) {
 	throw new Error("Usage: admin add <username> [pw] | admin reset <username> [pw]");
 }
 
+async function readStdin(): Promise<string> {
+	const chunks: Buffer[] = [];
+	for await (const c of process.stdin) chunks.push(c as Buffer);
+	return Buffer.concat(chunks).toString("utf8");
+}
+
+/** Read one line from the terminal without echoing it. */
+function askHidden(question: string): Promise<string> {
+	return new Promise((resolve) => {
+		process.stdout.write(question);
+		const stdin = process.stdin;
+		let input = "";
+		stdin.setRawMode(true);
+		stdin.resume();
+		stdin.setEncoding("utf8");
+		const onData = (ch: string) => {
+			for (const c of ch) {
+				if (c === "\r" || c === "\n") {
+					stdin.setRawMode(false);
+					stdin.pause();
+					stdin.off("data", onData);
+					process.stdout.write("\n");
+					return resolve(input);
+				}
+				if (c === "\u0003") { process.stdout.write("\n"); process.exit(130); }
+				if (c === "\u007f") input = input.slice(0, -1);
+				else input += c;
+			}
+		};
+		stdin.on("data", onData);
+	});
+}
+
 /** GitHub token Supabase uses to start workflow runs (stored in Supabase Vault, never in git). */
 async function runnerCmd([sub]: string[]) {
 	if (sub === "token") {
-		const chunks: Buffer[] = [];
-		for await (const c of process.stdin) chunks.push(c as Buffer);
-		const token = Buffer.concat(chunks).toString("utf8").trim();
-		if (!token) throw new Error("Pipe the token in, e.g.: pbpaste | node scripts/client.ts runner token");
+		// Asks for the token (hidden) instead of reading the clipboard, so a copied command
+		// can't be saved by mistake; also accepts a piped token for scripts.
+		const token = (process.stdin.isTTY ? await askHidden("Paste the GitHub token (input hidden), then press Enter: ") : await readStdin()).trim();
+		if (!/^(github_pat_|ghp_)[A-Za-z0-9_]{20,}$/.test(token)) {
+			throw new Error(`That isn't a GitHub token (expected one line starting github_pat_; got ${token.length} characters${/\s/.test(token) ? " with spaces or line breaks" : ""}). Nothing was saved.`);
+		}
+		// Check it with GitHub before saving: it must see the workflow (repo access + Actions permission).
+		const [cfg] = await sb<{ value: { repo: string; workflow: string } }[]>("GET", "settings?select=value&key=eq.github_dispatch");
+		const repo = cfg?.value.repo ?? "product-punk/ai-scraping", wf = cfg?.value.workflow ?? "weekly-ai-visibility.yml";
+		const res = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/${wf}`, {
+			headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "User-Agent": "ai-visibility-tracker" },
+		});
+		if (!res.ok) {
+			const why = res.status === 401 ? "GitHub doesn't accept this token (expired or mistyped)"
+				: res.status === 404 ? `the token can't see ${repo} (pick resource owner ${repo.split("/")[0]} and that repository)`
+				: `GitHub answered HTTP ${res.status}`;
+			throw new Error(`Not saved: ${why}.`);
+		}
 		await sb("POST", "rpc/set_github_dispatch_token", { p_token: token });
-		return console.log("GitHub token saved in Supabase Vault. Check with: node scripts/client.ts runner status");
+		return console.log(`Token checked with GitHub (it can see ${repo}) and saved in Supabase Vault.\nMake sure it has Actions: Read and write, or GitHub will refuse to start runs (HTTP 403).`);
 	}
 	if (sub === "status") {
 		const s = await sb<{ token_set: boolean; dispatch: Record<string, string>; cron: { schedule: string; active: boolean } | null; recent: { slug: string; source: string; status: string; message: string | null; created_at: string }[] }>("POST", "rpc/runner_status", {});
-		console.log(`GitHub token: ${s.token_set ? "set" : "NOT SET (pbpaste | node scripts/client.ts runner token)"}`);
+		console.log(`GitHub token: ${s.token_set ? "set" : "NOT SET (node weekly-tracker/scripts/client.ts runner token)"}`);
 		console.log(`Workflow: ${s.dispatch?.repo}/${s.dispatch?.workflow} @ ${s.dispatch?.ref}`);
 		console.log(`Dispatcher (pg_cron): ${s.cron ? `${s.cron.schedule}${s.cron.active ? "" : " (inactive)"}` : "NOT FOUND"}`);
 		for (const r of s.recent) console.log(`  ${r.created_at.slice(0, 16)}  ${r.slug.padEnd(24)} ${r.source.padEnd(7)} ${r.status}${r.message ? `: ${r.message}` : ""}`);

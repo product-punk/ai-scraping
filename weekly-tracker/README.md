@@ -29,7 +29,7 @@ flowchart LR
    ```
    This creates the client's first dashboard login and prints its username and password once.
 4. **GitHub secrets.** In repo Settings → Secrets → Actions, add `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `DATAFORSEO_LOGIN`, `DATAFORSEO_PASSWORD` and `OPENAI_API_KEY`.
-5. **Runner token (for extra runs from `/admin`).** Supabase starts the GitHub workflow for one client. Create a fine-grained GitHub token for this repo only with **Actions: read and write**, then `pbpaste | node scripts/client.ts runner token` (stored in Supabase Vault). Check with `node scripts/client.ts runner status`.
+5. **Runner token (for extra runs from `/admin`).** Supabase starts the GitHub workflow for one client. Create a fine-grained GitHub token for this repo only with **Actions: read and write**, then `node scripts/client.ts runner token` (asks for the token, checks it with GitHub, stores it in Supabase Vault). Check with `node scripts/client.ts runner status`.
 6. **Netlify.** Import the repo and set the base directory to `weekly-tracker`. Build settings come from `netlify.toml`. Set the env vars `SUPABASE_URL` and `SUPABASE_ANON_KEY` (the publishable/anon key).
 
 ## Data model

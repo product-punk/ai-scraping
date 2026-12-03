@@ -178,7 +178,7 @@ domains, rebuild them with `node scripts/competitors.ts --client <slug> --recomp
 | `admin_log` | `id`, `created_at`, `admin`, `client_id`, `action` (`client.create/update`, `prompts.add/archive/restore/forget`, `run.manual`, `schedule.save/delete`), `detail` jsonb | who changed what on `/admin` |
 
 `settings.github_dispatch` = `{"repo","workflow","ref"}`: where Supabase sends `workflow_dispatch`. The GitHub token is in
-Supabase Vault as `github_dispatch_token` (set with `pbpaste | node scripts/client.ts runner token`, check with `runner status`).
+Supabase Vault as `github_dispatch_token` (set with `node scripts/client.ts runner token`, which asks for it and checks it with GitHub; check with `runner status`).
 
 ### Extra runs started from /admin (`run_requests`, `run_schedules`)
 
