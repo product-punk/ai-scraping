@@ -9,10 +9,17 @@
 //   node weekly-tracker/scripts/client.ts user remove acme-marketing  |  user list [acme]
 //   node weekly-tracker/scripts/client.ts admin add <username> [password]   # owner login for <DASHBOARD_URL>/admin
 //   node weekly-tracker/scripts/client.ts admin reset <username> [password] # new password, signs that admin out
+//   pbpaste | node weekly-tracker/scripts/client.ts runner token   # GitHub token Supabase uses to start runs (kept in Vault)
+//   node weekly-tracker/scripts/client.ts runner status            # token set? dispatcher on? last requests
+//
+// Prompts: once a client exists, Supabase is the source of truth (admins add and remove
+// prompts on /admin). `upsert` keeps the stored prompts unless --replace-prompts is given.
 import { readFileSync } from "node:fs";
 import { type Client, type Competitor, env, isDeclared, sb } from "./lib.ts";
 
-const [cmd, arg] = process.argv.slice(2);
+const argv = process.argv.slice(2);
+const replacePrompts = argv.includes("--replace-prompts");
+const [cmd, arg] = argv.filter((a) => a !== "--replace-prompts");
 
 const DASHBOARD = process.env.DASHBOARD_URL?.replace(/\/$/, "") || "<DASHBOARD_URL>";
 
@@ -64,13 +71,18 @@ async function upsert(file: string) {
 	const tooLong = (cfg.prompts as string[]).filter((p) => p.length > 500);
 	if (tooLong.length) throw new Error(`Prompts over 500 chars: ${tooLong.map((p) => p.slice(0, 40)).join(" | ")}`);
 
+	const [existing] = await sb<{ prompts: string[]; prompt_tags: Record<string, unknown> }[]>(
+		"GET",
+		`clients?select=prompts,prompt_tags&slug=eq.${encodeURIComponent(cfg.slug)}`,
+	);
+	const keepPrompts = existing && !replacePrompts;
 	const row: Record<string, unknown> = {
 		slug: cfg.slug,
 		name: cfg.name,
 		domain: cfg.domain.replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, ""),
 		aliases: cfg.aliases ?? [],
 		competitors: await mergeCompetitors(cfg.slug, cfg.competitors ?? []),
-		prompts: cfg.prompts,
+		prompts: keepPrompts ? existing.prompts : cfg.prompts,
 		location_code: cfg.location_code ?? 2840,
 		language_code: cfg.language_code ?? "en",
 		include_openai: cfg.include_openai ?? true,
@@ -87,7 +99,12 @@ async function upsert(file: string) {
 		);
 		row.profile = { ...(current?.profile ?? {}), ...cfg.profile };
 	}
-	if (cfg.prompt_tags) row.prompt_tags = cfg.prompt_tags;
+	// Tags merge per prompt, so keywords added on /admin survive a re-upsert.
+	if (cfg.prompt_tags) row.prompt_tags = { ...(existing?.prompt_tags ?? {}), ...cfg.prompt_tags };
+	if (keepPrompts) {
+		const fileOnly = (cfg.prompts as string[]).filter((p) => !existing.prompts.includes(p)).length;
+		console.log(`Prompts kept from Supabase (${existing.prompts.length}; managed on /admin).${fileOnly ? ` ${fileOnly} prompt(s) in the file aren't stored;` : ""} Pass --replace-prompts to overwrite them with the file's ${cfg.prompts.length}.`);
+	}
 	const [saved] = await sb<Client[]>("POST", "clients?on_conflict=slug", row, "return=representation,resolution=merge-duplicates");
 	console.log(`Saved ${saved.name} (${saved.slug}): ${saved.prompts.length} prompts, ${saved.competitors.length} competitors, weekly scrape ${saved.active ? "ON" : "off"}`);
 	const users = await sb<DashUser[]>("GET", `dashboard_users?select=username&client_id=eq.${saved.id}`);
@@ -164,6 +181,27 @@ async function adminCmd([sub, a, b]: string[]) {
 	throw new Error("Usage: admin add <username> [pw] | admin reset <username> [pw]");
 }
 
+/** GitHub token Supabase uses to start workflow runs (stored in Supabase Vault, never in git). */
+async function runnerCmd([sub]: string[]) {
+	if (sub === "token") {
+		const chunks: Buffer[] = [];
+		for await (const c of process.stdin) chunks.push(c as Buffer);
+		const token = Buffer.concat(chunks).toString("utf8").trim();
+		if (!token) throw new Error("Pipe the token in, e.g.: pbpaste | node scripts/client.ts runner token");
+		await sb("POST", "rpc/set_github_dispatch_token", { p_token: token });
+		return console.log("GitHub token saved in Supabase Vault. Check with: node scripts/client.ts runner status");
+	}
+	if (sub === "status") {
+		const s = await sb<{ token_set: boolean; dispatch: Record<string, string>; cron: { schedule: string; active: boolean } | null; recent: { slug: string; source: string; status: string; message: string | null; created_at: string }[] }>("POST", "rpc/runner_status", {});
+		console.log(`GitHub token: ${s.token_set ? "set" : "NOT SET (pbpaste | node scripts/client.ts runner token)"}`);
+		console.log(`Workflow: ${s.dispatch?.repo}/${s.dispatch?.workflow} @ ${s.dispatch?.ref}`);
+		console.log(`Dispatcher (pg_cron): ${s.cron ? `${s.cron.schedule}${s.cron.active ? "" : " (inactive)"}` : "NOT FOUND"}`);
+		for (const r of s.recent) console.log(`  ${r.created_at.slice(0, 16)}  ${r.slug.padEnd(24)} ${r.source.padEnd(7)} ${r.status}${r.message ? `: ${r.message}` : ""}`);
+		return;
+	}
+	throw new Error("Usage: runner token (token on stdin) | runner status");
+}
+
 async function main() {
 	env("SUPABASE_URL");
 	if (cmd === "upsert" && arg) return upsert(arg);
@@ -173,7 +211,8 @@ async function main() {
 	if (cmd === "user") return userCmd(process.argv.slice(3));
 	if (cmd === "global") return globalCmd(arg);
 	if (cmd === "admin") return adminCmd(process.argv.slice(3));
-	console.error("Usage: client.ts upsert <file.json> | list | weekly <slug> on|off | user add <client> <username> [pw] | user reset <username> [pw] | user remove <username> | user list [client] | global on|off|status | admin add|reset <username> [pw]");
+	if (cmd === "runner") return runnerCmd(process.argv.slice(3));
+	console.error("Usage: client.ts upsert <file.json> [--replace-prompts] | list | weekly <slug> on|off | user add <client> <username> [pw] | user reset <username> [pw] | user remove <username> | user list [client] | global on|off|status | admin add|reset <username> [pw] | runner token|status");
 	process.exit(1);
 }
 

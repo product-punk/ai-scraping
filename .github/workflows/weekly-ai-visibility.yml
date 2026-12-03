@@ -1,5 +1,9 @@
 name: Weekly AI visibility scrape
 
+# Mondays: the standard weekly scrape (both switches apply).
+# Any time: /admin "Run now" and one-off scheduled runs. Supabase calls workflow_dispatch with
+# one client and a run_requests id (supabase/migrations/20261203000000_admin_runs.sql); these
+# run regardless of the switches. It can also be started by hand from the Actions tab.
 on:
   schedule:
     # Mondays 06:00 UTC (11:30 IST / 01:00 US Eastern)
@@ -14,12 +18,18 @@ on:
         description: "Dry run: list clients and estimated cost, no API spend"
         type: boolean
         default: false
+      request_id:
+        description: "run_requests id (set by Supabase; leave blank)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
 
+# One run per client at a time (the Monday run is "all"); an admin run for one client can
+# go alongside it.
 concurrency:
-  group: weekly-ai-visibility
+  group: weekly-ai-visibility-${{ inputs.client || 'all' }}
   cancel-in-progress: false
 
 jobs:
@@ -35,6 +45,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
+      - name: Mark the admin run request as running
+        if: ${{ inputs.request_id != '' }}
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          REQUEST_ID: ${{ inputs.request_id }}
+        run: node weekly-tracker/scripts/run-request.ts start "$REQUEST_ID"
       - name: Scrape and store in Supabase
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -104,3 +121,12 @@ jobs:
               --model sonnet --allowedTools "Read,Write" --permission-mode acceptEdits --max-turns 40
             node weekly-tracker/scripts/competitors.ts --client "$slug" --save "weekly-tracker/exports/$slug/competitors-done.json" || echo "::warning::$slug: competitor review not saved (see above); run /weekly-tracker competitors locally."
           done
+      # Tell /admin how it went (done / skipped / failed), whatever happened above.
+      - name: Report the result to the admin page
+        if: ${{ always() && inputs.request_id != '' }}
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          REQUEST_ID: ${{ inputs.request_id }}
+          OUTCOME: ${{ job.status }}
+        run: node weekly-tracker/scripts/run-request.ts finish "$REQUEST_ID" "$OUTCOME"
