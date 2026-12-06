@@ -79,10 +79,12 @@ function sheetRows(XLSX, wb, ...names) {
 	const name = wb.SheetNames.find((n) => names.some((want) => norm(n) === norm(want))) || wb.SheetNames.find((n) => names.some((want) => norm(n).includes(norm(want))));
 	return name ? XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, blankrows: false, defval: "" }) : null;
 }
-/** Rows as objects keyed by normalised header, using the first row that has all `need` headers. */
+/** Rows as objects keyed by normalised header, using the first row that has all `need` headers.
+ *  A header matches when it is the wanted name or contains it as a word ("Firm/Name" → "firm name"). */
+const headerIs = (c, n) => { const h = norm(c); return h === n || h.split(" ").includes(n); };
 function table(rows, need) {
 	if (!rows) return null;
-	const hi = rows.findIndex((r) => need.every((n) => r.some((c) => norm(c) === n)));
+	const hi = rows.findIndex((r) => need.every((n) => r.some((c) => headerIs(c, n))));
 	if (hi < 0) return null;
 	const head = rows[hi].map(norm);
 	return rows.slice(hi + 1).map((r) => Object.fromEntries(head.map((h, i) => [h, String(r[i] ?? "").trim()]))).filter((o) => Object.values(o).some(Boolean));
@@ -151,7 +153,8 @@ function parseWorkbook(XLSX, wb) {
 	const comps = table(compRows, ["firm", "domain"]) || table(compRows, ["name", "domain"]) || table(compRows, ["competitor", "domain"]);
 	if (comps) {
 		out.competitors = comps.map((r) => {
-			const name = r.firm || r.name || r.competitor;
+			// Header spellings seen in workbooks: "Firm", "Name", "Firm/Name", "Competitor", "Competitor name".
+			const name = r.firm || r["firm name"] || r.name || r.competitor || r["competitor name"] || "";
 			const match = r["match name for test log"] || r["match name"] || r.alias || r.aliases || "";
 			const aliases = list(match).filter((a) => a.toLowerCase() !== name.toLowerCase() && a.replace(/[^a-z0-9]/gi, "").length >= 4);
 			const domains = String(r.domain || "").split(/[\s,;]+/).map((d) => d.replace(/^https?:\/\/(www\.)?/i, "").replace(/\/.*$/, "").toLowerCase()).filter((d) => d.includes("."));
