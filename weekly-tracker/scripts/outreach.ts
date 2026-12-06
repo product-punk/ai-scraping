@@ -2,14 +2,15 @@
 // one row per registrable domain in outreach_sites (migration 20261205000000_outreach.sql).
 //
 //   --refresh: counts, top URLs, first/last seen and auto priority, from stored answers. No AI.
-//              Run after every scrape. Never touches status, notes or the team's overrides.
+//              Run by hand about once a month (not in the weekly workflow). Never touches
+//              status, notes or the team's overrides.
 //              Reviews another client already has for the same domain are copied over, so
 //              each domain is reviewed once across all clients.
 //   review:    Claude Code (never an API model) decides what kind of site each new domain is,
 //              following scripts/outreach-instructions.md. Only "Content publisher" sites are
 //              outreach targets; the team can override relevance and priority on /admin.
 //
-//   node weekly-tracker/scripts/outreach.ts --refresh [--client <slug>]    # all switched-on clients without --client
+//   node weekly-tracker/scripts/outreach.ts --refresh [--client <slug>]    # every client without --client
 //   node weekly-tracker/scripts/outreach.ts --client <slug> --status       # how many sites wait for a review
 //   node weekly-tracker/scripts/outreach.ts --client <slug> --export       # write the to-do file
 //   node weekly-tracker/scripts/outreach.ts --client <slug> --save <file>  # store Claude's answers
@@ -187,7 +188,8 @@ async function save(c: ClientRow, file: string) {
 }
 
 async function loadClients(slug?: string): Promise<ClientRow[]> {
-	const q = slug ? `&slug=eq.${encodeURIComponent(slug)}` : "&active=eq.true";
+	// Without --client: every client (outreach is a monthly manual job, independent of the weekly switch).
+	const q = slug ? `&slug=eq.${encodeURIComponent(slug)}` : "";
 	const rows = await sb<ClientRow[]>("GET", `clients?select=${SELECT}${q}`);
 	if (slug && !rows.length) throw new Error(`No client ${slug}`);
 	return rows;

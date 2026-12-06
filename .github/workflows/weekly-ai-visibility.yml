@@ -121,33 +121,6 @@ jobs:
               --model sonnet --allowedTools "Read,Write" --permission-mode acceptEdits --max-turns 40
             node weekly-tracker/scripts/competitors.ts --client "$slug" --save "weekly-tracker/exports/$slug/competitors-done.json" || echo "::warning::$slug: competitor review not saved (see above); run /weekly-tracker competitors locally."
           done
-      # Outreach list: refresh every cited / surfaced site's counts and URLs (no AI), then headless
-      # Claude Code reviews new sites (weekly-tracker/scripts/outreach-instructions.md): only content
-      # publishers become outreach targets. Runs after competitor discovery so competitors' sites are
-      # recognised. Same credentials as above; without them new sites wait for a local review.
-      - name: Refresh the outreach list (Claude Code)
-        if: ${{ success() && inputs.dry_run != true }}
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          CLIENT: ${{ inputs.client }}
-        run: |
-          node weekly-tracker/scripts/outreach.ts --refresh ${CLIENT:+--client "$CLIENT"}
-          pending=$(node weekly-tracker/scripts/outreach.ts --pending ${CLIENT:+--client "$CLIENT"})
-          if [ -z "$pending" ]; then echo "No new sites to review."; exit 0; fi
-          if [ -z "$CLAUDE_CODE_OAUTH_TOKEN$ANTHROPIC_API_KEY" ]; then
-            echo "::warning::New outreach sites for: $pending. Add CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY to review them here; until then run /weekly-tracker outreach locally."
-            exit 0
-          fi
-          command -v claude >/dev/null || npm install -g @anthropic-ai/claude-code
-          for slug in $pending; do
-            node weekly-tracker/scripts/outreach.ts --client "$slug" --export
-            claude -p "Follow weekly-tracker/scripts/outreach-instructions.md exactly. To-do file: weekly-tracker/exports/$slug/outreach-todo.json. Write weekly-tracker/exports/$slug/outreach-done.json and nothing else." \
-              --model sonnet --allowedTools "Read,Write" --permission-mode acceptEdits --max-turns 40
-            node weekly-tracker/scripts/outreach.ts --client "$slug" --save "weekly-tracker/exports/$slug/outreach-done.json" || echo "::warning::$slug: outreach review not saved (see above); run /weekly-tracker outreach locally."
-          done
       # Tell /admin how it went (done / skipped / failed), whatever happened above.
       - name: Report the result to the admin page
         if: ${{ always() && inputs.request_id != '' }}

@@ -1,6 +1,6 @@
 -- Outreach: one row per site (registrable domain) that a client's answers cite or that
 -- ChatGPT's searches surfaced (fan-out). Built by scripts/outreach.ts:
---   * refresh (after every scrape, no AI): counts, top URLs, first/last seen, auto priority.
+--   * refresh (run by hand, about monthly; no AI): counts, top URLs, first/last seen, auto priority.
 --   * review (headless Claude Code, never an API model): what kind of site it is. Only
 --     "Content publisher" sites (blogs, niche informational sites, industry guides, smaller
 --     publishers) are outreach targets; government sites, big publishers, platforms,

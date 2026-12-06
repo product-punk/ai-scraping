@@ -209,7 +209,7 @@ dashboard like any other scrape.
 ### Outreach (`outreach_sites`)
 
 One row per client and registrable domain that the client's answers cite or ChatGPT's searches surfaced.
-`scripts/outreach.ts --refresh` (after every scrape, no AI) writes the counts, `urls`, seen dates and
+`scripts/outreach.ts --refresh` (run by hand about once a month via `/weekly-tracker outreach`, no AI; not in the weekly workflow) writes the counts, `urls`, seen dates and
 `auto_priority`; it also copies a review another client already has for the same domain. Headless
 Claude Code fills `kind` / `reason` for the rest (`scripts/outreach-instructions.md`). The team edits
 status, overrides and notes on `/admin` (`admin_outreach`, `admin_outreach_update`); clients read it with

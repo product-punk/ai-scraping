@@ -1,7 +1,7 @@
 # Outreach review brief
 
-Headless Claude Code follows this file in GitHub Actions after every scrape, and Claude Code
-follows it locally for `/weekly-tracker outreach <slug>`. It decides what kind of site each
+Claude Code follows this file locally for `/weekly-tracker outreach`, run by hand about once a
+month (outreach is not part of the weekly scrape). It decides what kind of site each
 domain is, so the team knows which sites are worth outreach. Judging only; no scoring.
 
 ## Task
