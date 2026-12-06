@@ -36,13 +36,14 @@ const TABS = [
 	["citations", "Citations", '<circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/>'],
 	["fanout", "Fan-out", '<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>'],
 	["insights", "Insights", '<path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"/>'],
+	["outreach", "Outreach", '<path d="m22 2-7 20-4-9-9-4z"/><path d="M22 2 11 13"/>'],
 ];
 const SESSION_KEY = "aeo-dash-session";
 const USER_KEY = "aeo-dash-user";
 // Respect the OS "reduce motion" setting: charts render without their entry animation.
 if (window.Chart && matchMedia("(prefers-reduced-motion: reduce)").matches) Chart.defaults.animation = false;
 
-const S = { tab: "overview", range: "latest", from: null, to: null, model: "chatgpt-scraped", intent: "all", offering: "all", location: "all", locPick: [], locQuery: "", product: "all", prevLine: false, compareComps: true, category: null, sentPrompt: null, sentUgc: "all", keyword: "all", headline: "presence", compSet: "all", allComps: false };
+const S = { oview: "relevance", oq: "", tab: "overview", range: "latest", from: null, to: null, model: "chatgpt-scraped", intent: "all", offering: "all", location: "all", locPick: [], locQuery: "", product: "all", prevLine: false, compareComps: true, category: null, sentPrompt: null, sentUgc: "all", keyword: "all", headline: "presence", compSet: "all", allComps: false };
 let DATA = null, SESSION = null;
 const charts = {};
 
@@ -451,7 +452,10 @@ function filterBar(title, P) {
 	const filtered = S.intent !== "all" || S.offering !== "all" || S.location !== "all" || S.product !== "all" || S.keyword !== "all";
 	const filterText = [S.intent !== "all" ? S.intent : "", S.offering !== "all" ? S.offering : "", S.location !== "all" ? locLabel : "", S.product !== "all" ? S.product : "", S.keyword !== "all" ? `"${S.keyword}"` : ""].filter(Boolean).join(", ");
 	const extraIntents = intents.filter((i) => !["commercial", "branded", "comparison"].includes(i)).map((i) => [i, i[0].toUpperCase() + i.slice(1)]);
-	return `<div class="topline"><h1>${esc(title)}</h1><div class="top-actions">${themeButton(true)}<button class="icon-btn" id="logout" type="button" aria-label="Sign out" title="Sign out">${icon('<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>')}</button></div></div>
+	const top = `<div class="topline"><h1>${esc(title)}</h1><div class="top-actions">${themeButton(true)}<button class="icon-btn" id="logout" type="button" aria-label="Sign out" title="Sign out">${icon('<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>')}</button></div></div>`;
+	// Outreach is a running plan, not a period: no date, model or prompt filters.
+	if (S.tab === "outreach") return top;
+	return `${top}
 	<div class="bar">
 		<div class="ranges">
 			${RANGES.map(([k, v]) => `<button type="button" data-range="${k}" class="${S.range === k ? "on" : ""}">${v}</button>`).join("")}
@@ -1165,6 +1169,73 @@ function tabInsights(P) {
 		</div></section>`;
 }
 
+// ---------- outreach ----------
+// The outreach plan (client_outreach): every site the answers cite or the searches surfaced.
+// Targets are content publishers our team reviewed; status is set by the team on /admin.
+let OUTREACH = null; // null = not loaded, {sites} or {error}
+const O_STATUS = { planned: "Planned", sent: "Outreach sent", in_touch: "In touch", published: "Published" };
+async function loadOutreach(force = false) {
+	if (OUTREACH && !force) return;
+	try {
+		const res = await rpc("client_outreach", { p_session: SESSION });
+		if (res?.error === "session") { store.del(SESSION_KEY); return showLogin("Your session ended. Please sign in again."); }
+		const changed = JSON.stringify(res) !== JSON.stringify(OUTREACH);
+		OUTREACH = res || { sites: [] };
+		if (changed && S.tab === "outreach") renderApp();
+	} catch (e) {
+		if (!OUTREACH) { OUTREACH = { error: e.message }; if (S.tab === "outreach") renderApp(); }
+	}
+}
+const oStatus = (s) => s.status
+	? `<span class="ostatus ${esc(s.status)}">${esc(O_STATUS[s.status] || s.status)}</span>${s.status_at ? `<br><small class="sitetype">${fmtDate(s.status_at)}</small>` : ""}`
+	: muted("-");
+function oPages(s) {
+	const u = s.urls || [];
+	if (!u.length) return muted("-");
+	const link = (x) => `<a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer" title="${esc(x.title || x.url)}">${esc((x.title || x.url.replace(/^https?:\/\//, "")).slice(0, 70))}</a>`;
+	return u.length === 1 ? link(u[0])
+		: `${link(u[0])}<details class="more"><summary>+${u.length - 1} more</summary><ul class="plain">${u.slice(1).map((x) => `<li>${link(x)}</li>`).join("")}</ul></details>`;
+}
+function tabOutreach() {
+	const head = `<section class="sec"><h2>Outreach</h2><p class="lead">Sites AI answers rely on for your topics, and our outreach to them</p>`;
+	if (!OUTREACH) { loadOutreach(); return `${head}<div class="card empty">Loading the outreach plan…</div></section>`; }
+	if (OUTREACH.error) return `${head}<div class="card err">Couldn't load the outreach plan. ${esc(OUTREACH.error)}</div></section>`;
+	const sites = OUTREACH.sites || [];
+	if (!sites.length) return `${head}<div class="card empty">The outreach plan is being prepared. It appears here after the next scrape is reviewed.</div></section>`;
+	const targets = sites.filter((s) => s.relevant);
+	const count = (f) => targets.filter(f).length;
+	const cats = sortCategories([...new Set(sites.map((s) => categoryOf(s.domain)))]);
+	if (!(S.oview === "relevance" || S.oview === "all" || cats.includes(S.oview))) S.oview = "relevance";
+	const byPriority = (a, b) => (a.priority || 9) - (b.priority || 9) || b.cited - a.cited || b.surfaced - a.surfaced;
+	const list = S.oview === "relevance" ? targets.sort(byPriority)
+		: (S.oview === "all" ? sites : sites.filter((s) => categoryOf(s.domain) === S.oview))
+			.slice().sort((a, b) => (b.relevant - a.relevant) || byPriority(a, b));
+	// Search: any domain or page (URL or title), across every view when typing.
+	const oq = S.oq.trim().toLowerCase();
+	const hit = (s) => s.domain.includes(oq) || (s.urls || []).some((u) => u.url.toLowerCase().includes(oq) || (u.title || "").toLowerCase().includes(oq));
+	const shown = oq ? list.filter(hit) : list;
+	const showKind = S.oview !== "relevance";
+	const seen = (s) => `${s.cited ? `${s.cited} cited` : ""}${s.cited && s.surfaced ? "<br>" : ""}${s.surfaced ? muted(`${s.surfaced} in searches`) : ""}`;
+	const row = (s) => `<tr class="${s.relevant ? "" : "dim"}"><td><b>${esc(s.domain)}</b>${showKind ? `<br><small class="sitetype">${s.relevant ? "Outreach target" : esc(s.kind || "Not reviewed yet")}</small>` : ""}</td>
+		<td>${catCell(s.domain)}</td>
+		<td>${s.priority ? `<span class="tag p${s.priority}" style="margin-left:0">P${s.priority}</span>` : muted("-")}</td>
+		<td class="num">${seen(s)}</td><td class="pages">${oPages(s)}</td><td>${oStatus(s)}</td></tr>`;
+	const btn = (id, label, n) => `<button type="button" data-oview="${esc(id)}" class="${S.oview === id ? "on" : ""}">${esc(label)} <span class="unit">${n}</span></button>`;
+	return `${head}
+		<div class="grid">
+			<div class="card kpi c3"><h3>Outreach targets</h3><div class="val">${targets.length}</div><div class="note">${count((s) => s.priority === 1)} top priority (P1)</div></div>
+			<div class="card kpi c3"><h3>Outreach sent</h3><div class="val">${count((s) => ["sent", "in_touch", "published"].includes(s.status))}</div><div class="note">of ${targets.length} targets</div></div>
+			<div class="card kpi c3"><h3>In touch</h3><div class="val">${count((s) => ["in_touch", "published"].includes(s.status))}</div><div class="note">sites that replied</div></div>
+			<div class="card kpi c3"><h3>Published</h3><div class="val">${count((s) => s.status === "published")}</div><div class="note">mentions or links won</div></div>
+		</div></section>
+	<section class="sec"><div class="sec-head"><div><h2>${S.oview === "relevance" ? "Relevant sites" : S.oview === "all" ? "All sites" : esc(S.oview)}</h2>
+		<p class="lead">${S.oview === "relevance" ? "Content publishers that AI answers cite, in priority order. P1: cited in 3+ answers · P2: cited in 1-2 · P3: found in ChatGPT's searches but not cited yet" : "Every site cited in the answers or surfaced in ChatGPT's searches. Government sites, big publishers, platforms and business sites aren't outreach targets"}</p></div></div>
+		<div class="osearch"><input type="search" id="o-search" placeholder="Search any domain or page, e.g. freightwaves.com" value="${esc(S.oq)}" aria-label="Search outreach sites">${oq ? `<span class="unit">${shown.length} of ${list.length} in this view${S.oview === "all" ? "" : ` · <a href="#" data-oview-all>search all ${sites.length} sites</a>`}</span>` : ""}</div>
+		<div class="seg" role="tablist" aria-label="Outreach view" style="margin-bottom:12px">${btn("relevance", "Relevance", targets.length)}${btn("all", "All", sites.length)}${cats.map((c) => btn(c, c, sites.filter((s) => categoryOf(s.domain) === c).length)).join("")}</div>
+		<div class="card"><div class="scroll"><table class="outreach"><thead><tr><th>Site</th><th>Category</th><th>Priority</th><th class="num">Seen in answers</th><th>Pages</th><th>Status</th></tr></thead>
+		<tbody>${shown.map(row).join("") || `<tr><td colspan="6" class="empty">${oq ? `No site matches "${esc(S.oq)}" in this view.` : "No sites here yet."}</td></tr>`}</tbody></table></div></div></section>`;
+}
+
 // Wording follows the aeo-data-analysis skill's definitions so the dashboard and the
 // weekly Excel report describe each number the same way. Client-facing: no tool names.
 const DEFINITIONS = [
@@ -1248,7 +1319,8 @@ function renderApp() {
 	const cur = runsOf(P.cur), prev = runsOf(P.prev);
 	const title = TABS.find(([id]) => id === S.tab)?.[1] || "Overview";
 	let body;
-	if (!cur.length) body = `<div class="card empty">No answers match this period and filters. Try "All time" or another model.</div>`;
+	if (S.tab === "outreach") body = tabOutreach();
+	else if (!cur.length) body = `<div class="card empty">No answers match this period and filters. Try "All time" or another model.</div>`;
 	else if (S.tab === "prompts") body = tabPrompts(P, cur, prev);
 	else if (S.tab === "visibility") body = tabVisibility(P, cur, prev);
 	else if (S.tab === "sentiment") body = tabSentiment(P, cur, prev);
@@ -1290,6 +1362,16 @@ function bind(P) {
 	}));
 	$(".menu").forEach((m) => m.addEventListener("click", (e) => e.stopPropagation()));
 	$("[data-model]").forEach((b) => b.addEventListener("click", () => { S.model = b.dataset.model; renderApp(); }));
+	$("[data-oview]").forEach((b) => b.addEventListener("click", () => { S.oview = b.dataset.oview; renderApp(); }));
+	$("[data-oview-all]").forEach((a) => a.addEventListener("click", (e) => { e.preventDefault(); S.oview = "all"; renderApp(); document.getElementById("o-search")?.focus(); }));
+	document.getElementById("o-search")?.addEventListener("input", (e) => {
+		S.oq = e.target.value;
+		const pos = e.target.selectionStart;
+		renderApp();
+		const box = document.getElementById("o-search");
+		box.focus();
+		box.setSelectionRange(pos, pos);
+	});
 	$("[data-intent]").forEach((b) => b.addEventListener("click", () => { S.intent = b.dataset.intent; renderApp(); reopenFilter(); }));
 	$("[data-offering]").forEach((b) => b.addEventListener("click", () => { S.offering = b.dataset.offering; renderApp(); reopenFilter(); }));
 	$("[data-location]").forEach((b) => b.addEventListener("click", () => { S.location = b.dataset.location; S.locPick = []; renderApp(); reopenFilter(); }));
@@ -1576,6 +1658,7 @@ let lastRefresh = 0;
 async function refreshData() {
 	if (!SESSION || !DATA || document.hidden || Date.now() - lastRefresh < 30000) return;
 	lastRefresh = Date.now();
+	if (S.tab === "outreach") loadOutreach(true);
 	try {
 		const data = await rpc("client_dashboard", { p_session: SESSION });
 		if (!data || data.error === "session") { store.del(SESSION_KEY); return showLogin("Your session ended. Please sign in again."); }

@@ -266,6 +266,18 @@ tr.sel td { background: var(--chip); }
 .tag { display: inline-block; font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); margin-left: 8px; white-space: nowrap; }
 .tag.me { border-color: var(--brand); color: var(--brand); }
 .tag.p1 { border-color: var(--bad); color: var(--bad); } .tag.p2, .tag.dir { border-color: var(--amber); color: var(--amber); }
+/* Outreach tab */
+.osearch { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+.osearch input { flex: 1 1 320px; max-width: 520px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--ink); font: 400 14px var(--sans); }
+.ostatus { display: inline-block; font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+.ostatus.sent { border-color: var(--brand); color: var(--brand); }
+.ostatus.in_touch { border-color: var(--amber); color: var(--amber); }
+.ostatus.published { border-color: var(--good); color: var(--good); background: var(--good-bg); }
+table.outreach tr.dim td { opacity: .62; }
+table.outreach td.pages { max-width: 340px; }
+table.outreach td.pages a { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+details.more summary { cursor: pointer; color: var(--muted); font-size: 12px; margin-top: 2px; }
+details.more ul { margin: 4px 0 0; }
 .pill { display: inline-flex; flex-wrap: nowrap; gap: 6px; }
 .flag { display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; border-radius: 999px; border: 1px solid transparent; font: 600 12px var(--sans); white-space: nowrap; }
 .flag svg { width: 13px; height: 13px; stroke-width: 3; margin-left: -2px; }

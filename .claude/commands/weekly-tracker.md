@@ -60,6 +60,17 @@ The client's own list (`competitors` in the client JSON, shown as **Client-decla
 - `client.ts upsert` keeps found competitors and added spellings; the client JSON only holds the declared list. Rejected candidates are remembered in `profile.competitor_review.rejected` and not proposed again (edit that list to reconsider one).
 - `--recompute` re-checks stored answers after hand edits to competitors. Found competitors get tone/list-rank sentiment from the next scored batch; re-scoring old batches costs ~$0.003 per answer, so ask first.
 
+## outreach: the outreach list (after every competitors step)
+
+Every site the answers cite or ChatGPT's searches surface becomes a row in `outreach_sites`. Only **content publishers** (blogs, niche/informational sites, smaller publications that get cited) are outreach targets; government sites, big publishers, platforms, directories, business sites, competitors and the client's own site are not. The team sets statuses on `/admin` (client page → Outreach) and clients see them on the dashboard's Outreach tab. The cloud workflow refreshes and reviews after each scrape; locally, after an import, or when the workflow warns:
+
+1. `node weekly-tracker/scripts/outreach.ts --refresh --client <slug>` (counts, top pages, auto priority; copies reviews other clients already have for the same domain). It prints how many sites are left for review.
+2. `--client <slug> --export` writes `weekly-tracker/exports/<slug>/outreach-todo.json`.
+3. Review each site yourself following `weekly-tracker/scripts/outreach-instructions.md` (one kind per site; judge the site, not the page). Write `outreach-done.json` next to it as `{ "<domain>": { "kind": "...", "reason": "one short line" } }`.
+4. `--client <slug> --save weekly-tracker/exports/<slug>/outreach-done.json`. It refuses the whole file if a kind isn't valid. Tell the user how many targets there are and the top P1 sites.
+
+- Priority is automatic (P1 cited in 3+ answers, P2 in 1-2, P3 only in searches); the team can override it, and target yes/no, on `/admin`. Refresh and save never touch statuses, notes or overrides.
+
 ## sentiment: tone, positioning and list rank (the dashboard's Sentiment tab)
 
 Scored automatically after every scrape (`run-weekly.ts`) and import (`import-adhoc.ts`): one gpt-5-mini call per answer, about $0.003 each, stored in `run_sentiment`. It uses `OPENAI_SENTIMENT_API_KEY`, falling back to `OPENAI_API_KEY`.

@@ -175,7 +175,7 @@ domains, rebuild them with `node scripts/competitors.ts --client <slug> --recomp
 | `admin_users` / `admin_sessions` | same pattern for the owner `/admin/` page | `client.ts admin …` |
 | `settings` | `key` PK, `value` jsonb, `updated_at`, `updated_by` | `weekly_scrape_enabled` = global master switch (`true`/`false`) |
 | `weekly_toggle_log` | `id`, `client_id`, `username`, `enabled`, `created_at` | audit trail of client switch flips |
-| `admin_log` | `id`, `created_at`, `admin`, `client_id`, `action` (`client.create/update`, `prompts.add/archive/restore/forget`, `run.manual`, `schedule.save/delete`), `detail` jsonb | who changed what on `/admin` |
+| `admin_log` | `id`, `created_at`, `admin`, `client_id`, `action` (`client.create/update`, `prompts.add/archive/restore/forget`, `run.manual`, `schedule.save/delete`, `outreach.update`), `detail` jsonb | who changed what on `/admin` |
 
 `settings.github_dispatch` = `{"repo","workflow","ref"}`: where Supabase sends `workflow_dispatch`. The GitHub token is in
 Supabase Vault as `github_dispatch_token` (set with `node scripts/client.ts runner token`, which asks for it and checks it with GitHub; check with `runner status`).
@@ -205,6 +205,30 @@ flowchart LR
 
 Extra runs ignore both weekly switches; their batch has `trigger = 'manual'` and shows on the client
 dashboard like any other scrape.
+
+### Outreach (`outreach_sites`)
+
+One row per client and registrable domain that the client's answers cite or ChatGPT's searches surfaced.
+`scripts/outreach.ts --refresh` (after every scrape, no AI) writes the counts, `urls`, seen dates and
+`auto_priority`; it also copies a review another client already has for the same domain. Headless
+Claude Code fills `kind` / `reason` for the rest (`scripts/outreach-instructions.md`). The team edits
+status, overrides and notes on `/admin` (`admin_outreach`, `admin_outreach_update`); clients read it with
+`client_outreach(session)`, which leaves out notes, reasons, overrides and "declined".
+
+| Column | Notes |
+|---|---|
+| `client_id`, `domain` | primary key; `domain` is the registrable domain (`baseDomain()`) |
+| `kind` | `Content publisher` (the only target kind), `Big publisher`, `Government / public body`, `Platform / community`, `Directory / review platform`, `Business or service site`, `Other`, plus `Your site` / `Competitor` set by the refresh. Null = not reviewed |
+| `reason` | Claude's one-line note (team only) |
+| `relevant_override` | team override of target yes/no; null = follow `kind` |
+| `auto_priority` / `priority_override` | 1-3. P1 cited in 3+ answers, P2 in 1-2, P3 only surfaced; override null = auto |
+| `cited_answers` / `fanout_answers` | distinct answers citing / surfacing the domain |
+| `urls` | top 10 `[{url, title, cited, surfaced}]` |
+| `first_seen` / `last_seen` | from the answers' `created_at` |
+| `status`, `status_at` | `planned`, `sent`, `in_touch`, `published`, `declined` (team only) |
+| `note`, `updated_by`, `updated_at` | team-only note and who last changed the row |
+
+Never edit `kind` by hand to change a target; use the Target override on `/admin` so the next review doesn't fight it.
 
 ## 3. JSON shapes
 

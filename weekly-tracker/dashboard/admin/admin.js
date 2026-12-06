@@ -90,7 +90,7 @@ function nextRunText(c) {
 	return { text: "-", sub: c.active ? "Monday paused by global" : "weekly switched off" };
 }
 const ERRORS = {
-	session: "Your session ended. Sign in again.", client: "That client no longer exists.", busy: "A run for this client is already in progress.",
+	session: "Your session ended. Sign in again.", status: "Unknown outreach status.", priority: "Priority must be P1, P2, P3 or auto.", relevant: "Target must be yes, no or auto.", note: "Notes can be at most 1000 characters.", client: "That client no longer exists.", busy: "A run for this client is already in progress.",
 	no_prompts: "This client has no prompts to run.", empty: "Nothing to save: no prompts given.", too_long: "Prompts can be at most 500 characters.",
 	too_many: "A client can have at most 500 active prompts.", last_prompt: "A client needs at least one active prompt.", keyword: "Keyword is too long.",
 	run_at: "Pick a date and time.", past: "That time is in the past.", note: "Note is too long (300 characters max).",
@@ -341,6 +341,8 @@ function route() {
 	return false;
 }
 const CV = { q: "", sel: new Set(), edit: null, showRemoved: false };
+// Outreach section state: view = "relevance" | "all" | a category name.
+const OV = { view: "relevance", q: "", sel: new Set() };
 
 async function call(fn, body) {
 	const res = await rpc(fn, { p_session: SESSION, ...body }).catch((err) => ({ error: err.message }));
@@ -350,11 +352,16 @@ async function call(fn, body) {
 
 async function openClient(slug, { quiet = false } = {}) {
 	if (!quiet) $("app").innerHTML = `<div class="card empty">Loading…</div>`;
-	const res = await call("admin_client", { p_slug: slug });
+	const [res, out] = await Promise.all([call("admin_client", { p_slug: slug }), call("admin_outreach", { p_slug: slug })]);
 	if (!res) return;
 	if (res.error) { toast(errText(res.error)); location.hash = ""; return; }
-	if (CLIENT?.client.slug !== slug) Object.assign(CV, { q: "", sel: new Set(), edit: null, showRemoved: false });
+	if (CLIENT?.client.slug !== slug) {
+		Object.assign(CV, { q: "", sel: new Set(), edit: null, showRemoved: false });
+		Object.assign(OV, { view: "relevance", q: "", sel: new Set() });
+	}
 	CLIENT = res;
+	// Older databases without the outreach migration answer with an error: the section just hides.
+	CLIENT.outreach = out && !out.error ? out.sites || [] : null;
 	renderClient();
 	// Refresh while a run is in progress so its status moves on by itself.
 	clearTimeout(POLL);
@@ -440,6 +447,8 @@ function renderClient() {
 		</div>
 	</div>
 
+	${outreachCard()}
+
 	<div class="grid">
 		<div class="card c8">
 			<h2 class="card-h">Recent runs</h2>
@@ -460,6 +469,100 @@ function renderClient() {
 	bindClient();
 }
 
+// ---------- outreach (admin_outreach / admin_outreach_update) ----------
+const O_STATUS = { planned: "Planned", sent: "Outreach sent", in_touch: "In touch", published: "Published", declined: "Declined" };
+const oCat = (s) => (s.kind === "Your site" || s.kind === "Competitor" ? s.kind : s.category || "Other");
+function outreachList() {
+	const sites = CLIENT.outreach || [];
+	const q = OV.q.trim().toLowerCase();
+	const byPriority = (a, b) => (a.priority || 9) - (b.priority || 9) || b.cited - a.cited || b.surfaced - a.surfaced;
+	const base = OV.view === "relevance" ? sites.filter((s) => s.relevant)
+		: OV.view === "all" ? sites : sites.filter((s) => oCat(s) === OV.view);
+	return base.filter((s) => !q || s.domain.includes(q) || (s.note || "").toLowerCase().includes(q))
+		.slice().sort((a, b) => (b.relevant - a.relevant) || byPriority(a, b));
+}
+function outreachCard() {
+	const sites = CLIENT.outreach;
+	if (sites == null) return "";
+	const cats = [...new Set(sites.map(oCat))].sort((a, b) => (a === "Other") - (b === "Other") || a.localeCompare(b));
+	if (!(OV.view === "relevance" || OV.view === "all" || cats.includes(OV.view))) OV.view = "relevance";
+	const targets = sites.filter((s) => s.relevant);
+	const n = (st) => targets.filter((s) => s.status === st).length;
+	const unreviewed = sites.filter((s) => !s.kind).length;
+	const list = outreachList();
+	const tab = (id, label, k) => `<button type="button" data-oview="${esc(id)}" class="${OV.view === id ? "on" : ""}">${esc(label)} <span class="muted">${k}</span></button>`;
+	const opt = (v, label, cur) => `<option value="${esc(v)}" ${String(cur) === String(v) ? "selected" : ""}>${esc(label)}</option>`;
+	const pages = (s) => {
+		const u = s.urls || [];
+		if (!u.length) return "";
+		const a = (x) => `<a href="${esc(x.url)}" target="_blank" rel="noopener" title="${esc(x.url)}">${esc((x.title || x.url.replace(/^https?:\/\//, "")).slice(0, 60))}</a>`;
+		return u.length === 1 ? a(u[0]) : `${a(u[0])}<details class="more"><summary>+${u.length - 1} more</summary>${u.slice(1).map((x) => `<div>${a(x)}</div>`).join("")}</details>`;
+	};
+	const row = (s) => `<tr class="${s.relevant ? "" : "dim"}">
+		<td class="chk"><input type="checkbox" data-osel="${esc(s.domain)}" ${OV.sel.has(s.domain) ? "checked" : ""} aria-label="Select ${esc(s.domain)}"></td>
+		<td><b>${esc(s.domain)}</b><div class="muted small" title="${esc(s.reason || "")}">${esc(s.kind || "Not reviewed yet")}${s.reason ? ` · ${esc(s.reason)}` : ""}</div></td>
+		<td class="muted">${esc(oCat(s))}</td>
+		<td><select data-orel="${esc(s.domain)}" aria-label="Outreach target">${opt("auto", `Auto (${s.kind === "Content publisher" ? "yes" : "no"})`, s.relevant_override == null ? "auto" : "")}${opt("true", "Yes", s.relevant_override === true ? "true" : "")}${opt("false", "No", s.relevant_override === false ? "false" : "")}</select></td>
+		<td><select data-opri="${esc(s.domain)}" aria-label="Priority">${opt("auto", `Auto (${s.auto_priority ? `P${s.auto_priority}` : "-"})`, s.priority_override == null ? "auto" : "")}${[1, 2, 3].map((p) => opt(p, `P${p}`, s.priority_override === p ? p : "")).join("")}</select></td>
+		<td class="num">${s.cited} cited<div class="muted small">${s.surfaced} in searches</div></td>
+		<td class="pages">${pages(s)}</td>
+		<td><select data-ostatus="${esc(s.domain)}" aria-label="Status">${Object.entries(O_STATUS).map(([v, l]) => opt(v, l, s.status)).join("")}</select>${s.status_at ? `<div class="muted small">${esc(fmtDateTime(s.status_at))}${s.updated_by ? ` · ${esc(s.updated_by)}` : ""}</div>` : ""}</td>
+		<td><input class="onote" data-onote="${esc(s.domain)}" value="${esc(s.note || "")}" maxlength="1000" placeholder="Note (team only)" aria-label="Note"></td></tr>`;
+	return `<div class="grid"><div class="card c12">
+		<div class="sec-title"><h2>Outreach <span class="muted">${targets.length} targets · ${n("sent")} sent · ${n("in_touch")} in touch · ${n("published")} published</span></h2></div>
+		<p class="muted">Every site the answers cite or ChatGPT's searches surfaced, refreshed after each scrape. Targets are content publishers (blogs, niche and informational sites); government sites, big publishers, platforms and business sites are not. Priority: P1 cited in 3+ answers, P2 cited in 1-2, P3 only in searches. Status changes show on the client's dashboard straight away; notes and "Declined" stay internal.${unreviewed ? ` <b>${unreviewed} sites wait for review</b> (next scrape, or /weekly-tracker outreach).` : ""}</p>
+		<div class="seg">${tab("relevance", "Relevance", targets.length)}${tab("all", "All", sites.length)}${cats.map((c) => tab(c, c, sites.filter((s) => oCat(s) === c).length)).join("")}</div>
+		<div class="filters">
+			<input type="search" id="o-q" placeholder="Search sites or notes" value="${esc(OV.q)}" aria-label="Search outreach sites">
+			<span class="count">${list.length} shown</span>
+			<label class="fld inline">Mark selected (${OV.sel.size}) as <select id="o-bulk" ${OV.sel.size ? "" : "disabled"}><option value="">Choose…</option>${Object.entries(O_STATUS).map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join("")}</select></label>
+		</div>
+		<div class="scroll"><table class="outreach">
+			<thead><tr><th class="chk"><input type="checkbox" id="o-all" aria-label="Select all shown" ${list.length && list.every((s) => OV.sel.has(s.domain)) ? "checked" : ""}></th><th>Site</th><th>Category</th><th>Target</th><th>Priority</th><th class="num">Seen</th><th>Pages</th><th>Status</th><th>Note</th></tr></thead>
+			<tbody>${list.map(row).join("") || `<tr><td colspan="9" class="empty">${sites.length ? "No sites here." : "No outreach list yet. It's built after the next scrape (or run: node scripts/outreach.ts --refresh --client " + esc(CLIENT.client.slug) + ")."}</td></tr>`}</tbody>
+		</table></div>
+	</div></div>`;
+}
+
+async function outreachUpdate(domains, patch, msg) {
+	const res = await call("admin_outreach_update", { p_slug: CLIENT.client.slug, p_domains: domains, p_patch: patch });
+	if (!res) return;
+	if (res.error) return toast(errText(res.error));
+	toast(msg || `Saved (${res.updated} site${res.updated === 1 ? "" : "s"})`);
+	const out = await call("admin_outreach", { p_slug: CLIENT.client.slug });
+	if (out && !out.error) CLIENT.outreach = out.sites || [];
+	const log = await call("admin_client", { p_slug: CLIENT.client.slug });
+	if (log && !log.error) CLIENT.log = log.log;
+	renderClient();
+}
+
+function bindOutreach() {
+	if (CLIENT.outreach == null) return;
+	const all = document.querySelectorAll.bind(document);
+	all("[data-oview]").forEach((b) => b.addEventListener("click", () => { OV.view = b.dataset.oview; OV.sel.clear(); renderClient(); }));
+	$("o-q").addEventListener("input", (e) => {
+		OV.q = e.target.value;
+		const pos = e.target.selectionStart;
+		renderClient();
+		$("o-q").focus();
+		$("o-q").setSelectionRange(pos, pos);
+	});
+	$("o-all").addEventListener("change", (e) => { for (const s of outreachList()) e.target.checked ? OV.sel.add(s.domain) : OV.sel.delete(s.domain); renderClient(); });
+	all("[data-osel]").forEach((el) => el.addEventListener("change", () => { el.checked ? OV.sel.add(el.dataset.osel) : OV.sel.delete(el.dataset.osel); renderClient(); }));
+	$("o-bulk").addEventListener("change", async (e) => {
+		const st = e.target.value;
+		if (!st) return;
+		const list = [...OV.sel];
+		if (!(await confirmBox(`Mark ${list.length} site${list.length === 1 ? "" : "s"} as "${O_STATUS[st]}"?${st === "declined" ? "" : " The client sees this on their dashboard."}`, "Update"))) { e.target.value = ""; return; }
+		OV.sel.clear();
+		outreachUpdate(list, { status: st }, `${list.length} marked ${O_STATUS[st]}`);
+	});
+	all("[data-ostatus]").forEach((el) => el.addEventListener("change", () => outreachUpdate([el.dataset.ostatus], { status: el.value }, `${el.dataset.ostatus}: ${O_STATUS[el.value]}`)));
+	all("[data-opri]").forEach((el) => el.addEventListener("change", () => outreachUpdate([el.dataset.opri], { priority: el.value === "auto" ? "auto" : Number(el.value) })));
+	all("[data-orel]").forEach((el) => el.addEventListener("change", () => outreachUpdate([el.dataset.orel], { relevant: el.value === "auto" ? "auto" : el.value === "true" })));
+	all("[data-onote]").forEach((el) => el.addEventListener("change", () => outreachUpdate([el.dataset.onote], { note: el.value }, "Note saved")));
+}
+
 function logText(l) {
 	const d = l.detail || {};
 	const n = (d.prompts || []).length;
@@ -474,6 +577,13 @@ function logText(l) {
 		case "client.update": return "edited the client details";
 		case "schedule.save": return `scheduled a run for ${fmtDateTime(d.run_at)}${d.note ? ` (${d.note})` : ""}`;
 		case "schedule.delete": return `cancelled the run scheduled for ${fmtDateTime(d.run_at)}`;
+		case "outreach.update": {
+			const p = d.patch || {};
+			const what = [p.status && `status → ${O_STATUS[p.status] || p.status}`, p.priority && `priority → ${p.priority === "auto" ? "auto" : `P${p.priority}`}`,
+				p.relevant && `target → ${p.relevant === "auto" ? "auto" : p.relevant === "true" || p.relevant === true ? "yes" : "no"}`, "note" in p && "note"].filter(Boolean).join(", ");
+			const sites = (d.domains || []).length === 1 ? d.domains[0] : `${d.count} sites`;
+			return `outreach for ${sites}: ${what}`;
+		}
 		default: return l.action;
 	}
 }
@@ -600,6 +710,7 @@ function bindClient() {
 		promptAction("archive", [b.dataset.remove]);
 	}));
 	$("toggle-removed")?.addEventListener("click", () => { CV.showRemoved = !CV.showRemoved; renderClient(); });
+	bindOutreach();
 	document.querySelectorAll("[data-restore]").forEach((b) => b.addEventListener("click", () => promptAction("restore", [b.dataset.restore])));
 	document.querySelectorAll("[data-forget]").forEach((b) => b.addEventListener("click", async () => {
 		if (!(await confirmBox(`Delete this prompt for good? It leaves the removed list. Answers already collected stay on the dashboard.\n\n"${b.dataset.forget}"`, "Delete for good"))) return;
