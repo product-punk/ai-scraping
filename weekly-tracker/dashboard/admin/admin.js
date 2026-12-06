@@ -362,6 +362,7 @@ async function openClient(slug, { quiet = false } = {}) {
 	CLIENT = res;
 	// Older databases without the outreach migration answer with an error: the section just hides.
 	CLIENT.outreach = out && !out.error ? out.sites || [] : null;
+	CLIENT.outreachVisible = !!out?.visible;
 	renderClient();
 	// Refresh while a run is in progress so its status moves on by itself.
 	clearTimeout(POLL);
@@ -489,6 +490,7 @@ function outreachCard() {
 	const targets = sites.filter((s) => s.relevant);
 	const n = (st) => targets.filter((s) => s.status === st).length;
 	const unreviewed = sites.filter((s) => !s.kind).length;
+	const built = sites.reduce((m, s) => (s.last_seen && s.last_seen > m ? s.last_seen : m), "");
 	const list = outreachList();
 	const tab = (id, label, k) => `<button type="button" data-oview="${esc(id)}" class="${OV.view === id ? "on" : ""}">${esc(label)} <span class="muted">${k}</span></button>`;
 	const opt = (v, label, cur) => `<option value="${esc(v)}" ${String(cur) === String(v) ? "selected" : ""}>${esc(label)}</option>`;
@@ -509,8 +511,9 @@ function outreachCard() {
 		<td><select data-ostatus="${esc(s.domain)}" aria-label="Status">${Object.entries(O_STATUS).map(([v, l]) => opt(v, l, s.status)).join("")}</select>${s.status_at ? `<div class="muted small">${esc(fmtDateTime(s.status_at))}${s.updated_by ? ` · ${esc(s.updated_by)}` : ""}</div>` : ""}</td>
 		<td><input class="onote" data-onote="${esc(s.domain)}" value="${esc(s.note || "")}" maxlength="1000" placeholder="Note (team only)" aria-label="Note"></td></tr>`;
 	return `<div class="grid"><div class="card c12">
-		<div class="sec-title"><h2>Outreach <span class="muted">${targets.length} targets · ${n("sent")} sent · ${n("in_touch")} in touch · ${n("published")} published</span></h2></div>
-		<p class="muted">Every site the answers cite or ChatGPT's searches surfaced, refreshed after each scrape. Targets are content publishers (blogs, niche and informational sites); government sites, big publishers, platforms and business sites are not. Priority: P1 cited in 3+ answers, P2 cited in 1-2, P3 only in searches. Status changes show on the client's dashboard straight away; notes and "Declined" stay internal.${unreviewed ? ` <b>${unreviewed} sites wait for review</b> (next scrape, or /weekly-tracker outreach).` : ""}</p>
+		<div class="sec-title"><h2>Outreach <span class="muted">${targets.length} targets · ${n("sent")} sent · ${n("in_touch")} in touch · ${n("published")} published</span></h2>
+			<label class="switch" title="Show or hide the Outreach tab on this client's dashboard"><input type="checkbox" id="o-visible" ${CLIENT.outreachVisible ? "checked" : ""} aria-label="Show the Outreach tab to ${esc(CLIENT.client.name)}"><span class="track"></span><span>${CLIENT.outreachVisible ? "Visible to client" : "Hidden from client"}</span></label></div>
+		<p class="muted">Every site the answers cite or ChatGPT's searches surfaced. Updated by hand about once a month (/weekly-tracker outreach)${built ? `; built from answers up to ${esc(fmtDateTime(built))}` : ""}. Targets are content publishers (blogs, niche and informational sites); government sites, big publishers, platforms and business sites are not. Priority: P1 cited in 3+ answers, P2 cited in 1-2, P3 only in searches. Status changes show on the client's dashboard straight away; notes and "Declined" stay internal.${unreviewed ? ` <b>${unreviewed} sites wait for review</b> (next monthly /weekly-tracker outreach).` : ""}</p>
 		<div class="seg">${tab("relevance", "Relevance", targets.length)}${tab("all", "All", sites.length)}${cats.map((c) => tab(c, c, sites.filter((s) => oCat(s) === c).length)).join("")}</div>
 		<div class="filters">
 			<input type="search" id="o-q" placeholder="Search sites or notes" value="${esc(OV.q)}" aria-label="Search outreach sites">
@@ -519,7 +522,7 @@ function outreachCard() {
 		</div>
 		<div class="scroll"><table class="outreach">
 			<thead><tr><th class="chk"><input type="checkbox" id="o-all" aria-label="Select all shown" ${list.length && list.every((s) => OV.sel.has(s.domain)) ? "checked" : ""}></th><th>Site</th><th>Category</th><th>Target</th><th>Priority</th><th class="num">Seen</th><th>Pages</th><th>Status</th><th>Note</th></tr></thead>
-			<tbody>${list.map(row).join("") || `<tr><td colspan="9" class="empty">${sites.length ? "No sites here." : "No outreach list yet. It's built after the next scrape (or run: node scripts/outreach.ts --refresh --client " + esc(CLIENT.client.slug) + ")."}</td></tr>`}</tbody>
+			<tbody>${list.map(row).join("") || `<tr><td colspan="9" class="empty">${sites.length ? "No sites here." : "No outreach list yet. It's built with the monthly /weekly-tracker outreach run."}</td></tr>`}</tbody>
 		</table></div>
 	</div></div>`;
 }
@@ -530,7 +533,7 @@ async function outreachUpdate(domains, patch, msg) {
 	if (res.error) return toast(errText(res.error));
 	toast(msg || `Saved (${res.updated} site${res.updated === 1 ? "" : "s"})`);
 	const out = await call("admin_outreach", { p_slug: CLIENT.client.slug });
-	if (out && !out.error) CLIENT.outreach = out.sites || [];
+	if (out && !out.error) { CLIENT.outreach = out.sites || []; CLIENT.outreachVisible = !!out.visible; }
 	const log = await call("admin_client", { p_slug: CLIENT.client.slug });
 	if (log && !log.error) CLIENT.log = log.log;
 	renderClient();
@@ -539,6 +542,19 @@ async function outreachUpdate(domains, patch, msg) {
 function bindOutreach() {
 	if (CLIENT.outreach == null) return;
 	const all = document.querySelectorAll.bind(document);
+	$("o-visible").addEventListener("change", async (e) => {
+		const want = e.target.checked;
+		const name = CLIENT.client.name;
+		if (!(await confirmBox(want ? `Show the Outreach tab on ${name}'s dashboard? They'll see the targets, priorities and statuses (never notes or Declined).` : `Hide the Outreach tab from ${name}'s dashboard? Your list and statuses are kept.`, want ? "Show" : "Hide"))) { e.target.checked = !want; return; }
+		const res = await call("admin_set_outreach_visible", { p_slug: CLIENT.client.slug, p_visible: want });
+		if (!res) return;
+		if (res.error) { toast(errText(res.error)); e.target.checked = !want; return; }
+		toast(want ? "Outreach tab is now visible to the client" : "Outreach tab hidden from the client");
+		CLIENT.outreachVisible = !!res.visible;
+		const log = await call("admin_client", { p_slug: CLIENT.client.slug });
+		if (log && !log.error) CLIENT.log = log.log;
+		renderClient();
+	});
 	all("[data-oview]").forEach((b) => b.addEventListener("click", () => { OV.view = b.dataset.oview; OV.sel.clear(); renderClient(); }));
 	$("o-q").addEventListener("input", (e) => {
 		OV.q = e.target.value;
@@ -577,6 +593,7 @@ function logText(l) {
 		case "client.update": return "edited the client details";
 		case "schedule.save": return `scheduled a run for ${fmtDateTime(d.run_at)}${d.note ? ` (${d.note})` : ""}`;
 		case "schedule.delete": return `cancelled the run scheduled for ${fmtDateTime(d.run_at)}`;
+		case "outreach.visibility": return d.visible ? "showed the Outreach tab to the client" : "hid the Outreach tab from the client";
 		case "outreach.update": {
 			const p = d.patch || {};
 			const what = [p.status && `status → ${O_STATUS[p.status] || p.status}`, p.priority && `priority → ${p.priority === "auto" ? "auto" : `P${p.priority}`}`,

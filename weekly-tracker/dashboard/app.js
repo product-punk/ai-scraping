@@ -395,7 +395,7 @@ function shell(inner) {
 			<div class="dd who-dd"><button type="button" class="who" data-menu="account" aria-haspopup="true" title="Account and weekly updates">${iconOk ? `<div class="logo"><img src="${esc(b.icon_url)}" alt="${esc(client.name)} logo"></div>` : `<div class="logo initials">${esc(initials)}</div>`}
 				<div style="min-width:0;text-align:left"><div class="name">${esc(client.name)} <span class="wdot ${weeklyState().key}" title="Weekly updates: ${esc(weeklyState().label)}"></span></div><div class="dom">${esc(client.domain)}</div></div>${CARET}</button>
 				${accountMenu()}</div>
-			<nav class="tabs" aria-label="Sections">${TABS.map(([id, label, paths]) => `<a href="#${id}" ${S.tab === id ? 'aria-current="page"' : ""}>${icon(paths)}${label}</a>`).join("")}</nav>
+			<nav class="tabs" aria-label="Sections">${visibleTabs().map(([id, label, paths]) => `<a href="#${id}" ${S.tab === id ? 'aria-current="page"' : ""}>${icon(paths)}${label}</a>`).join("")}</nav>
 		</aside>
 		<main id="main">${inner}</main>
 	</div>`;
@@ -1172,7 +1172,10 @@ function tabInsights(P) {
 // ---------- outreach ----------
 // The outreach plan (client_outreach): every site the answers cite or the searches surfaced.
 // Targets are content publishers our team reviewed; status is set by the team on /admin.
-let OUTREACH = null; // null = not loaded, {sites} or {error}
+let OUTREACH = null; // null = not loaded, {hidden, sites} or {error}
+// The team turns the tab on per client on /admin; hidden until client_outreach says otherwise.
+const outreachOn = () => !!OUTREACH && !OUTREACH.error && OUTREACH.hidden === false;
+const visibleTabs = () => TABS.filter(([id]) => id !== "outreach" || outreachOn());
 const O_STATUS = { planned: "Planned", sent: "Outreach sent", in_touch: "In touch", published: "Published" };
 async function loadOutreach(force = false) {
 	if (OUTREACH && !force) return;
@@ -1180,8 +1183,10 @@ async function loadOutreach(force = false) {
 		const res = await rpc("client_outreach", { p_session: SESSION });
 		if (res?.error === "session") { store.del(SESSION_KEY); return showLogin("Your session ended. Please sign in again."); }
 		const changed = JSON.stringify(res) !== JSON.stringify(OUTREACH);
-		OUTREACH = res || { sites: [] };
-		if (changed && S.tab === "outreach") renderApp();
+		const wasOn = outreachOn();
+		OUTREACH = res || { hidden: true, sites: [] };
+		if (S.tab === "outreach" && !outreachOn()) { S.tab = "overview"; if (location.hash === "#outreach") history.replaceState(null, "", "#overview"); }
+		if (changed && (S.tab === "outreach" || wasOn !== outreachOn())) renderApp();
 	} catch (e) {
 		if (!OUTREACH) { OUTREACH = { error: e.message }; if (S.tab === "outreach") renderApp(); }
 	}
@@ -1198,12 +1203,15 @@ function oPages(s) {
 }
 function tabOutreach() {
 	const head = `<section class="sec"><h2>Outreach</h2><p class="lead">Sites AI answers rely on for your topics, and our outreach to them</p>`;
+	const builtNote = () => (built ? `<p class="note" style="margin-top:-6px">Site list based on answers up to ${fmtDate(built)}; statuses are live.</p>` : "");
 	if (!OUTREACH) { loadOutreach(); return `${head}<div class="card empty">Loading the outreach plan…</div></section>`; }
+	if (OUTREACH.hidden) return `${head}<div class="card empty">Outreach isn't available for this account.</div></section>`;
 	if (OUTREACH.error) return `${head}<div class="card err">Couldn't load the outreach plan. ${esc(OUTREACH.error)}</div></section>`;
 	const sites = OUTREACH.sites || [];
-	if (!sites.length) return `${head}<div class="card empty">The outreach plan is being prepared. It appears here after the next scrape is reviewed.</div></section>`;
+	if (!sites.length) return `${head}<div class="card empty">The outreach plan is being prepared and will appear here soon.</div></section>`;
 	const targets = sites.filter((s) => s.relevant);
 	const count = (f) => targets.filter(f).length;
+	const built = sites.reduce((m, s) => (s.last_seen && s.last_seen > m ? s.last_seen : m), "");
 	const cats = sortCategories([...new Set(sites.map((s) => categoryOf(s.domain)))]);
 	if (!(S.oview === "relevance" || S.oview === "all" || cats.includes(S.oview))) S.oview = "relevance";
 	const byPriority = (a, b) => (a.priority || 9) - (b.priority || 9) || b.cited - a.cited || b.surfaced - a.surfaced;
@@ -1221,7 +1229,7 @@ function tabOutreach() {
 		<td>${s.priority ? `<span class="tag p${s.priority}" style="margin-left:0">P${s.priority}</span>` : muted("-")}</td>
 		<td class="num">${seen(s)}</td><td class="pages">${oPages(s)}</td><td>${oStatus(s)}</td></tr>`;
 	const btn = (id, label, n) => `<button type="button" data-oview="${esc(id)}" class="${S.oview === id ? "on" : ""}">${esc(label)} <span class="unit">${n}</span></button>`;
-	return `${head}
+	return `${head}${builtNote()}
 		<div class="grid">
 			<div class="card kpi c3"><h3>Outreach targets</h3><div class="val">${targets.length}</div><div class="note">${count((s) => s.priority === 1)} top priority (P1)</div></div>
 			<div class="card kpi c3"><h3>Outreach sent</h3><div class="val">${count((s) => ["sent", "in_touch", "published"].includes(s.status))}</div><div class="note">of ${targets.length} targets</div></div>
@@ -1420,6 +1428,7 @@ document.addEventListener("click", () => document.querySelectorAll(".menu.open")
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") document.querySelectorAll(".menu.open").forEach((m) => m.classList.remove("open")); });
 window.addEventListener("hashchange", () => {
 	const t = location.hash.slice(1);
+	if (t === "outreach" && OUTREACH && !outreachOn()) return; // hidden for this client
 	if (TABS.some(([id]) => id === t)) { S.tab = t; if (DATA) { renderApp(); window.scrollTo(0, 0); } }
 });
 
@@ -1646,6 +1655,7 @@ async function load(session) {
 		const t = location.hash.slice(1);
 		if (TABS.some(([id]) => id === t)) S.tab = t;
 		renderApp();
+		loadOutreach();
 	} catch (e) {
 		app.innerHTML = `<div class="card err">Couldn't load data. ${esc(e.message)}</div>`;
 	}
@@ -1658,7 +1668,7 @@ let lastRefresh = 0;
 async function refreshData() {
 	if (!SESSION || !DATA || document.hidden || Date.now() - lastRefresh < 30000) return;
 	lastRefresh = Date.now();
-	if (S.tab === "outreach") loadOutreach(true);
+	loadOutreach(true);
 	try {
 		const data = await rpc("client_dashboard", { p_session: SESSION });
 		if (!data || data.error === "session") { store.del(SESSION_KEY); return showLogin("Your session ended. Please sign in again."); }
