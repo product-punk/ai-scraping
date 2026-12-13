@@ -206,6 +206,14 @@ flowchart LR
 Extra runs ignore both weekly switches; their batch has `trigger = 'manual'` and shows on the client
 dashboard like any other scrape.
 
+### CSV exports
+
+`admin_citations(session, slug, scope)` (read-only, admins): every citation and search result for
+one client, `scope` = `latest` batch or `all`, with `run_date`, `provider`, `prompt`, `source`
+(`cited` / `search`), plus `domain_categories`, `domain_site_types` and every competitor (declared and
+found) so `/admin` can filter by category and build the CSV in the browser. The client dashboard's
+exports need no function: they are built from the `client_dashboard` payload it already has.
+
 ### Outreach (`outreach_sites`)
 
 One row per client and registrable domain that the client's answers cite or ChatGPT's searches surfaced.

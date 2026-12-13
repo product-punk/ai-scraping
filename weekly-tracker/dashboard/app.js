@@ -452,7 +452,7 @@ function filterBar(title, P) {
 	const filtered = S.intent !== "all" || S.offering !== "all" || S.location !== "all" || S.product !== "all" || S.keyword !== "all";
 	const filterText = [S.intent !== "all" ? S.intent : "", S.offering !== "all" ? S.offering : "", S.location !== "all" ? locLabel : "", S.product !== "all" ? S.product : "", S.keyword !== "all" ? `"${S.keyword}"` : ""].filter(Boolean).join(", ");
 	const extraIntents = intents.filter((i) => !["commercial", "branded", "comparison"].includes(i)).map((i) => [i, i[0].toUpperCase() + i.slice(1)]);
-	const top = `<div class="topline"><h1>${esc(title)}</h1><div class="top-actions">${themeButton(true)}<button class="icon-btn" id="logout" type="button" aria-label="Sign out" title="Sign out">${icon('<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>')}</button></div></div>`;
+	const top = `<div class="topline"><h1>${esc(title)}</h1><div class="top-actions"><button id="export-csv" class="icon-btn wide" type="button" title="Download this page's data as a CSV file (current period and filters)">${icon('<path d="M12 3v12M7 10l5 5 5-5M5 21h14"/>')}<span>Export</span></button>${themeButton(true)}<button class="icon-btn" id="logout" type="button" aria-label="Sign out" title="Sign out">${icon('<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>')}</button></div></div>`;
 	// Outreach is a running plan, not a period: no date, model or prompt filters.
 	if (S.tab === "outreach") return top;
 	return `${top}
@@ -1082,6 +1082,7 @@ function bindLists(root) {
 	root.querySelector("#clear-cat")?.addEventListener("click", () => selectCategory(null));
 	root.querySelector("#toggle-domains")?.addEventListener("click", () => { S.allDomains = !S.allDomains; refreshLists(); });
 	makeSortable(root);
+	addTableExports(root);
 }
 
 /** Category selection updates in place: highlight the slice, sync rows, refresh only the lists. */
@@ -1320,6 +1321,88 @@ function makeSortable(root = document) {
 	});
 }
 
+// ---------- CSV export ----------
+// Excel-friendly CSV: BOM, quoted cells, and cells that look like formulas neutralised.
+function csvCell(v) {
+	let t = v == null ? "" : String(v);
+	if (/^[=+\-@\t\r]/.test(t) && !/^[+\-][\d.,]+ ?(?:%|pts?)?$/.test(t)) t = "'" + t; // plain signed numbers ("-24 pts") stay as they are
+	return /[",\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+}
+function downloadCsv(name, header, rows) {
+	const text = "﻿" + [header, ...rows].map((r) => r.map(csvCell).join(",")).join("\r\n");
+	const a = document.createElement("a");
+	a.href = URL.createObjectURL(new Blob([text], { type: "text/csv;charset=utf-8" }));
+	a.download = name;
+	document.body.appendChild(a);
+	a.click();
+	setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+	toast(`Downloaded ${rows.length} row${rows.length === 1 ? "" : "s"}`);
+}
+const slugPart = (t) => String(t || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+const csvName = (what) => `${slugPart(DATA.client.name)}-${slugPart(what)}-${new Date().toISOString().slice(0, 10)}.csv`;
+const isoDay = (d) => (d ? new Date(d).toISOString().slice(0, 10) : "");
+const batchDay = (id) => isoDay((DATA.batches.find((b) => b.id === id) || {}).started_at);
+const engineName = (p) => MODELS[p] || p;
+
+/** Every table on the page gets a small "CSV" button that downloads exactly what it shows. */
+function addTableExports(root = document) {
+	root.querySelectorAll("main table").forEach((t) => {
+		if (!t.tHead || t.dataset.exportable) return;
+		t.dataset.exportable = "1";
+		const wrap = t.closest(".scroll") || t;
+		const btn = document.createElement("button");
+		btn.type = "button";
+		btn.className = "csvbtn";
+		btn.textContent = "CSV";
+		btn.title = "Download this table as a CSV file";
+		btn.addEventListener("click", () => {
+			const cols = [...t.tHead.rows[0].cells].map((c, i) => [i, (c.dataset.label || c.textContent).trim()]).filter(([, h]) => h);
+			// Each part of a cell (name, tag, sub-line) becomes its own " · "-separated piece.
+			const part = (n) => n.nodeType === 3 ? n.textContent.trim()
+				: n.matches?.("svg, img, button, input, canvas") ? ""
+				: n.matches?.("select") ? (n.selectedOptions[0]?.textContent || "").trim()
+				: n.childElementCount ? [...n.childNodes].map(part).filter(Boolean).join(" · ") : n.textContent.trim();
+			const text = (td) => (td ? part(td).replace(/\s+/g, " ") : "");
+			const rows = [...t.tBodies].flatMap((b) => [...b.rows]).filter((r) => !(r.cells.length === 1 && r.cells[0].colSpan > 1)).map((r) => cols.map(([i]) => text(r.cells[i])));
+			const sec = t.closest(".sec")?.querySelector("h2, h3")?.textContent.trim() || "";
+			const title = TABS.find(([id]) => id === S.tab)?.[1] || "table";
+			downloadCsv(csvName(sec && sec !== title ? `${title} ${sec}` : title), cols.map(([, h]) => h), rows);
+		});
+		wrap.parentNode.insertBefore(btn, wrap);
+	});
+}
+
+/** The top-bar Export: the raw rows behind the current tab, for the current period and filters. */
+function exportTab(cur) {
+	if (S.tab === "outreach") {
+		const sites = OUTREACH?.sites || [];
+		if (!sites.length) return toast("Nothing to export yet");
+		const label = { planned: "Planned", sent: "Outreach sent", in_touch: "In touch", published: "Published" };
+		return downloadCsv(csvName("outreach plan"), ["Domain", "Category", "Target", "Priority", "Status", "Status date", "Cited in answers", "In searches", "Last seen", "Pages"],
+			sites.map((x) => [x.domain, categoryOf(x.domain), x.relevant ? "Yes" : "No", x.priority ? `P${x.priority}` : "", label[x.status] || x.status || "", isoDay(x.status_at), x.cited, x.surfaced, isoDay(x.last_seen), (x.urls || []).map((u) => u.url).join(" | ")]));
+	}
+	if (!cur.length) return toast("Nothing to export for this period and filters");
+	if (S.tab === "citations" || S.tab === "fanout") {
+		const fan = S.tab === "fanout";
+		const rows = cur.flatMap((r) => ((fan ? FANOUT_BY_RUN : CITES_BY_RUN).get(r.id) || []).map((c) => ({ r, c })))
+			.filter(({ c }) => c.domain && (fan || !S.category || categoryOf(c.domain) === S.category));
+		return downloadCsv(csvName(fan ? "fan-out results" : S.category ? `citations ${S.category}` : "citations"),
+			["Date", "Engine", "Prompt", "Position", "Domain", "Category", "Site type", "Competitor", "Title", "URL"],
+			rows.map(({ r, c }) => [batchDay(r.batch_id), engineName(r.provider), r.prompt, c.position, baseDomain(c.domain), categoryOf(c.domain), siteTypeOf(c.domain), COMP_DOMAINS.get(baseDomain(c.domain)) || "", c.title || "", c.url || ""]));
+	}
+	// Every other tab: one row per answer, with visibility, competitors and sentiment.
+	return downloadCsv(csvName(`${TABS.find(([id]) => id === S.tab)?.[1] || "answers"} answers`),
+		["Date", "Engine", "Prompt", "Brand named", "Brand cited", "Tone", "List position", "Competitors named", "Competitors cited", "Citations", "Searches ChatGPT ran"],
+		cur.map((r) => {
+			const sn = SENT_BY_RUN.get(r.id);
+			const b = sn?.brands?.find((x) => x.is_client);
+			const pos = listPos(r, () => false, true);
+			return [batchDay(r.batch_id), engineName(r.provider), r.prompt, r.brand_mentioned ? "Yes" : "No", r.brand_cited ? "Yes" : "No", b?.tone || "",
+				pos == null ? "" : `#${pos}${sn?.list_entries?.length ? ` of ${sn.list_entries.length}` : ""}`,
+				r.competitors_mentioned.join("; "), r.competitors_cited.join("; "), (CITES_BY_RUN.get(r.id) || []).length, (r.web_queries || []).join(" | ")];
+		}));
+}
+
 // ---------- render ----------
 function renderApp() {
 	for (const k of Object.keys(charts)) { charts[k].destroy(); delete charts[k]; }
@@ -1341,6 +1424,8 @@ function renderApp() {
 	document.getElementById("app").innerHTML = shell(filterBar(title, P) + body + foot());
 	bind(P);
 	makeSortable();
+	addTableExports();
+	document.getElementById("export-csv")?.addEventListener("click", () => exportTab(cur));
 	if (cur.length) drawCharts(P, cur, prev);
 }
 

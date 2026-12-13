@@ -343,6 +343,33 @@ function route() {
 const CV = { q: "", sel: new Set(), edit: null, showRemoved: false };
 // Outreach section state: view = "relevance" | "all" | a category name.
 const OV = { view: "relevance", q: "", sel: new Set() };
+// Citations export: which batches, which category, cited only or also search results.
+const XV = { scope: "latest", cat: "", source: "cited", busy: false };
+
+// CSV download helpers (Excel-friendly: BOM, quoted cells, formula-like cells neutralised).
+const TWO_LEVEL = new Set(["co.uk", "gov.uk", "ac.uk", "org.uk", "com.au", "net.au", "org.au", "gov.au", "edu.au", "com.sg", "gov.sg", "edu.sg", "co.in", "ac.in", "edu.in", "gov.in", "org.in", "net.in", "res.in", "nic.in", "co.nz", "govt.nz", "com.br", "gov.br", "co.jp", "ac.jp", "go.jp"]);
+function baseDomain(d) {
+	const parts = String(d || "").toLowerCase().replace(/^www\./, "").split(".").filter(Boolean);
+	if (parts.length <= 2) return parts.join(".");
+	const last2 = parts.slice(-2).join(".");
+	return TWO_LEVEL.has(last2) ? parts.slice(-3).join(".") : last2;
+}
+function csvCell(v) {
+	let t = v == null ? "" : String(v);
+	if (/^[=+\-@\t\r]/.test(t) && !/^[+\-][\d.,]+ ?(?:%|pts?)?$/.test(t)) t = "'" + t; // plain signed numbers ("-24 pts") stay as they are
+	return /[",\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+}
+function downloadCsv(name, header, rows) {
+	const text = "\ufeff" + [header, ...rows].map((r) => r.map(csvCell).join(",")).join("\r\n");
+	const a = document.createElement("a");
+	a.href = URL.createObjectURL(new Blob([text], { type: "text/csv;charset=utf-8" }));
+	a.download = name;
+	document.body.appendChild(a);
+	a.click();
+	setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+const fileDate = () => new Date().toISOString().slice(0, 10);
+const slugPart = (t) => String(t).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 
 async function call(fn, body) {
 	const res = await rpc(fn, { p_session: SESSION, ...body }).catch((err) => ({ error: err.message }));
@@ -358,6 +385,7 @@ async function openClient(slug, { quiet = false } = {}) {
 	if (CLIENT?.client.slug !== slug) {
 		Object.assign(CV, { q: "", sel: new Set(), edit: null, showRemoved: false });
 		Object.assign(OV, { view: "relevance", q: "", sel: new Set() });
+		Object.assign(XV, { scope: "latest", cat: "", source: "cited", busy: false });
 	}
 	CLIENT = res;
 	// Older databases without the outreach migration answer with an error: the section just hides.
@@ -449,6 +477,7 @@ function renderClient() {
 	</div>
 
 	${outreachCard()}
+	${exportCard()}
 
 	<div class="grid">
 		<div class="card c8">
@@ -518,6 +547,7 @@ function outreachCard() {
 		<div class="filters">
 			<input type="search" id="o-q" placeholder="Search sites or notes" value="${esc(OV.q)}" aria-label="Search outreach sites">
 			<span class="count">${list.length} shown</span>
+			<button class="btn" type="button" id="o-csv" ${list.length ? "" : "disabled"} title="Download the sites shown (this tab and search) as a CSV file">Download CSV</button>
 			<label class="fld inline">Mark selected (${OV.sel.size}) as <select id="o-bulk" ${OV.sel.size ? "" : "disabled"}><option value="">Choose…</option>${Object.entries(O_STATUS).map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join("")}</select></label>
 		</div>
 		<div class="scroll"><table class="outreach">
@@ -537,6 +567,62 @@ async function outreachUpdate(domains, patch, msg) {
 	const log = await call("admin_client", { p_slug: CLIENT.client.slug });
 	if (log && !log.error) CLIENT.log = log.log;
 	renderClient();
+}
+
+function exportOutreach() {
+	const list = outreachList();
+	const view = OV.view === "relevance" ? "targets" : OV.view === "all" ? "all" : slugPart(OV.view);
+	downloadCsv(`${CLIENT.client.slug}-outreach-${view}-${fileDate()}.csv`,
+		["Domain", "Category", "Kind", "What the site is", "Target", "Priority", "Cited in answers", "In searches", "Status", "Status date", "Updated by", "Note", "First seen", "Last seen", "Pages"],
+		list.map((s) => [s.domain, oCat(s), s.kind || "Not reviewed yet", s.reason || "", s.relevant ? "Yes" : "No", s.priority ? `P${s.priority}` : "",
+			s.cited, s.surfaced, O_STATUS[s.status] || s.status || "", s.status_at ? String(s.status_at).slice(0, 10) : "", s.updated_by || "", s.note || "",
+			s.first_seen ? String(s.first_seen).slice(0, 10) : "", s.last_seen ? String(s.last_seen).slice(0, 10) : "", (s.urls || []).map((u) => u.url).join(" | ")]));
+	toast(`Downloaded ${list.length} site${list.length === 1 ? "" : "s"}`);
+}
+
+function exportCard() {
+	const cats = [...new Set((CLIENT.outreach || []).map((s) => s.category).filter(Boolean))].sort((a, b) => (a === "Other") - (b === "Other") || a.localeCompare(b));
+	const opt = (v, label, cur) => `<option value="${esc(v)}" ${cur === v ? "selected" : ""}>${esc(label)}</option>`;
+	return `<div class="grid"><div class="card c12">
+		<h2 class="card-h">Export citations</h2>
+		<p class="muted">Every source the answers cited (and, if you choose, every page ChatGPT's searches surfaced), one row per source per answer, with the prompt, date and the site's category. Opens in Excel or Google Sheets.</p>
+		<div class="filters">
+			<label class="fld inline">Runs <select id="x-scope">${opt("latest", "Latest run", XV.scope)}${opt("all", "All runs", XV.scope)}</select></label>
+			<label class="fld inline">Category <select id="x-cat">${opt("", "All categories", XV.cat)}${opt("__own", "Client's own site", XV.cat)}${opt("__comp", "Competitors' sites", XV.cat)}${cats.map((c) => opt(c, c, XV.cat)).join("")}</select></label>
+			<label class="fld inline">Sources <select id="x-source">${opt("cited", "Cited only", XV.source)}${opt("both", "Cited + searches", XV.source)}</select></label>
+			<button class="btn solid" type="button" id="x-csv" ${XV.busy ? "disabled" : ""}>${XV.busy ? "Preparing…" : "Download CSV"}</button>
+		</div>
+	</div></div>`;
+}
+
+async function exportCitations() {
+	XV.busy = true; renderClient();
+	const res = await call("admin_citations", { p_slug: CLIENT.client.slug, p_scope: XV.scope });
+	XV.busy = false; renderClient();
+	if (!res) return;
+	if (res.error) return toast(errText(res.error));
+	const c = CLIENT.client;
+	const own = baseDomain(c.domain);
+	const compOf = new Map();
+	for (const k of res.competitors || []) for (const d of k.domains || []) compOf.set(baseDomain(d), k.name);
+	const rows = (res.rows || []).filter((r) => XV.source === "both" || r.source === "cited").map((r) => {
+		const d = baseDomain(r.domain);
+		return { ...r, base: d, category: res.categories[d] || "Other", site_type: res.site_types[d] || "", comp: compOf.get(d) || "", own: d === own };
+	}).filter((r) => !XV.cat || (XV.cat === "__own" ? r.own : XV.cat === "__comp" ? !!r.comp : r.category === XV.cat));
+	if (!rows.length) return toast("Nothing to export for that choice");
+	const catPart = !XV.cat ? "all" : XV.cat === "__own" ? "own-site" : XV.cat === "__comp" ? "competitors" : slugPart(XV.cat);
+	downloadCsv(`${c.slug}-citations-${catPart}-${XV.scope}-${fileDate()}.csv`,
+		["Run date", "Engine", "Prompt", "Source", "Position", "Domain", "Category", "Site type", "Client's site", "Competitor", "Title", "URL"],
+		rows.map((r) => [String(r.run_date).slice(0, 10), r.provider === "openai-api" ? "OpenAI API" : "ChatGPT", r.prompt, r.source === "cited" ? "Cited" : "Search result",
+			r.position, r.base, r.category, r.site_type, r.own ? "Yes" : "", r.comp, r.title || "", r.url || ""]));
+	toast(`Downloaded ${rows.length} row${rows.length === 1 ? "" : "s"}`);
+}
+
+function bindExport() {
+	$("x-scope").addEventListener("change", (e) => { XV.scope = e.target.value; });
+	$("x-cat").addEventListener("change", (e) => { XV.cat = e.target.value; });
+	$("x-source").addEventListener("change", (e) => { XV.source = e.target.value; });
+	$("x-csv").addEventListener("click", exportCitations);
 }
 
 function bindOutreach() {
@@ -563,6 +649,7 @@ function bindOutreach() {
 		$("o-q").focus();
 		$("o-q").setSelectionRange(pos, pos);
 	});
+	$("o-csv").addEventListener("click", exportOutreach);
 	$("o-all").addEventListener("change", (e) => { for (const s of outreachList()) e.target.checked ? OV.sel.add(s.domain) : OV.sel.delete(s.domain); renderClient(); });
 	all("[data-osel]").forEach((el) => el.addEventListener("change", () => { el.checked ? OV.sel.add(el.dataset.osel) : OV.sel.delete(el.dataset.osel); renderClient(); }));
 	$("o-bulk").addEventListener("change", async (e) => {
@@ -728,6 +815,7 @@ function bindClient() {
 	}));
 	$("toggle-removed")?.addEventListener("click", () => { CV.showRemoved = !CV.showRemoved; renderClient(); });
 	bindOutreach();
+	bindExport();
 	document.querySelectorAll("[data-restore]").forEach((b) => b.addEventListener("click", () => promptAction("restore", [b.dataset.restore])));
 	document.querySelectorAll("[data-forget]").forEach((b) => b.addEventListener("click", async () => {
 		if (!(await confirmBox(`Delete this prompt for good? It leaves the removed list. Answers already collected stay on the dashboard.\n\n"${b.dataset.forget}"`, "Delete for good"))) return;

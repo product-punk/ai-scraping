@@ -91,9 +91,9 @@ jobs:
           npm install -g @anthropic-ai/claude-code
           for slug in $pending; do
             node weekly-tracker/scripts/categorise.ts --client "$slug" --export
-            claude -p "Follow weekly-tracker/scripts/categorise-instructions.md exactly. To-do file: weekly-tracker/exports/$slug/categories-todo.json. Write weekly-tracker/exports/$slug/categories-done.json and nothing else." \
+            claude -p "Follow weekly-tracker/scripts/categorise-instructions.md exactly. To-do file: weekly-tracker/exports/$slug/categories-todo.json. Write weekly-tracker/exports/$slug/categories-done.json and nothing else. Judge every entry yourself and write the JSON file directly with the Write tool. Do not write or run scripts; you have no shell." \
               --model sonnet --allowedTools "Read,Write" --permission-mode acceptEdits --max-turns 30
-            node weekly-tracker/scripts/categorise.ts --client "$slug" --save "weekly-tracker/exports/$slug/categories-done.json"
+            node weekly-tracker/scripts/categorise.ts --client "$slug" --save "weekly-tracker/exports/$slug/categories-done.json" || echo "::warning::$slug: categories not saved (see above); run /weekly-tracker categorise locally."
           done
       # Competitors the client didn't list: headless Claude Code reviews brands in the answers'
       # ranked lists and cited sites in the client's competitor categories, following
@@ -117,7 +117,7 @@ jobs:
           command -v claude >/dev/null || npm install -g @anthropic-ai/claude-code
           for slug in $pending; do
             node weekly-tracker/scripts/competitors.ts --client "$slug" --export
-            claude -p "Follow weekly-tracker/scripts/competitors-instructions.md exactly. To-do file: weekly-tracker/exports/$slug/competitors-todo.json. Write weekly-tracker/exports/$slug/competitors-done.json and nothing else." \
+            claude -p "Follow weekly-tracker/scripts/competitors-instructions.md exactly. To-do file: weekly-tracker/exports/$slug/competitors-todo.json. Write weekly-tracker/exports/$slug/competitors-done.json and nothing else. Judge every entry yourself and write the JSON file directly with the Write tool. Do not write or run scripts; you have no shell." \
               --model sonnet --allowedTools "Read,Write" --permission-mode acceptEdits --max-turns 40
             node weekly-tracker/scripts/competitors.ts --client "$slug" --save "weekly-tracker/exports/$slug/competitors-done.json" || echo "::warning::$slug: competitor review not saved (see above); run /weekly-tracker competitors locally."
           done
