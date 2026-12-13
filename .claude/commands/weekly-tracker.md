@@ -73,7 +73,7 @@ Every site the answers cite or ChatGPT's searches surface becomes a row in `outr
 
 ## sentiment: tone, positioning and list rank (the dashboard's Sentiment tab)
 
-Scored automatically after every scrape (`run-weekly.ts`) and import (`import-adhoc.ts`): one gpt-5-mini call per answer, about $0.003 each, stored in `run_sentiment`. It uses `OPENAI_SENTIMENT_API_KEY`, falling back to `OPENAI_API_KEY`.
+Scored automatically after every scrape (`run-weekly.ts`) and import (`import-adhoc.ts`): one gpt-5.4-mini call per answer (override with the `SENTIMENT_MODEL` env var or repo variable if OpenAI retires it), about $0.003 each, stored in `run_sentiment`. It uses `OPENAI_SENTIMENT_API_KEY`, falling back to `OPENAI_API_KEY`.
 
 - Re-score or backfill: `node weekly-tracker/scripts/sentiment.ts --client <slug> [--all] [--force] [--dry-run]` (latest batch by default; `--all` = every batch not yet scored; `--force` re-scores). One batch: `--batch <uuid>`. Dry-run first and confirm if it's more than about $1.
 - Extra positioning labels for a client's vertical go in `profile.sentiment_labels` in its JSON (e.g. "Placement-focused", "Fast claims"), then `client.ts upsert`. Re-score with `--all --force` so the new labels apply to past weeks too.

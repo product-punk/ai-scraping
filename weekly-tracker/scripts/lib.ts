@@ -176,7 +176,8 @@ export async function scrapeChatGpt(prompt: string, locationCode: number, langua
 
 // ---------- OpenAI API directly (the raw model, with web search) ----------
 
-export async function askOpenAi(prompt: string, model = "gpt-5-mini"): Promise<ScrapeResult> {
+// Model for the OpenAI API comparison; override with OPENAI_COMPARE_MODEL when OpenAI retires it.
+export async function askOpenAi(prompt: string, model = process.env.OPENAI_COMPARE_MODEL || "gpt-5.4-mini"): Promise<ScrapeResult> {
 	const res = await fetch("https://api.openai.com/v1/responses", {
 		method: "POST",
 		headers: { Authorization: `Bearer ${env("OPENAI_API_KEY")}`, "Content-Type": "application/json" },

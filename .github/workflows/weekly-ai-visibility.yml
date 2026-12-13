@@ -61,6 +61,9 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           # Optional separate key for sentiment scoring; falls back to OPENAI_API_KEY.
           OPENAI_SENTIMENT_API_KEY: ${{ secrets.OPENAI_SENTIMENT_API_KEY }}
+          # Optional repo variables: set them when OpenAI retires a model (blank = the default in code).
+          SENTIMENT_MODEL: ${{ vars.SENTIMENT_MODEL }}
+          OPENAI_COMPARE_MODEL: ${{ vars.OPENAI_COMPARE_MODEL }}
           CLIENT: ${{ inputs.client }}
           DRY_RUN: ${{ inputs.dry_run }}
           TRIGGER: ${{ github.event_name == 'schedule' && 'scheduled' || 'manual' }}

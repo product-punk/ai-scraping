@@ -114,7 +114,7 @@ async function runClient(client: Client, trigger: string, resume?: string): Prom
 		{ finished_at: new Date().toISOString(), runs_failed: failed },
 		"return=minimal",
 	);
-	// Sentiment for the new answers (gpt-5-mini). A failure here keeps the scrape;
+	// Sentiment for the new answers (gpt-5.4-mini). A failure here keeps the scrape;
 	// re-run with: node weekly-tracker/scripts/sentiment.ts --batch <id>
 	try {
 		const sentFailed = await scoreBatch(client, batch.id);

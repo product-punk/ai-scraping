@@ -147,7 +147,7 @@ domains, rebuild them with `node scripts/competitors.ts --client <slug> --recomp
 |---|---|---|
 | `run_id` | uuid PK → runs (cascade) | |
 | `client_id` / `batch_id` | uuid (cascade) | |
-| `model` | text | `gpt-5-mini` |
+| `model` | text | `gpt-5.4-mini` (older rows `gpt-5-mini`) |
 | `is_list` | boolean | the answer's main content is a ranked list |
 | `list_entries` | text[] | every list entry in order (tracked or not). Feeds list positions, top-3 rates and competitor discovery |
 | `brands` | jsonb array | shape in 3.4; names must match `clients.competitors[].name` or the client name |

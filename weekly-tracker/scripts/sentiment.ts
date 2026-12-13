@@ -1,6 +1,6 @@
 // Sentiment for each stored answer: how every named brand (client + tracked
 // competitors) is described, its rank when the answer is a ranked list, and the
-// exact quotes + cited sources behind each judgement. One gpt-5-mini call per
+// exact quotes + cited sources behind each judgement. One gpt-5.4-mini call per
 // answer; results go to Supabase `run_sentiment`, which the dashboard reads.
 //
 //   node weekly-tracker/scripts/sentiment.ts --client scaler              # latest batch
@@ -12,7 +12,9 @@
 import { parseArgs } from "node:util";
 import { type Client, env, namedIn, proseOf, sb } from "./lib.ts";
 
-export const SENTIMENT_MODEL = "gpt-5-mini";
+// OpenAI retires models without notice (gpt-5-mini went in Dec 2026): override with the
+// SENTIMENT_MODEL env var / repo variable instead of editing code.
+export const SENTIMENT_MODEL = process.env.SENTIMENT_MODEL || "gpt-5.4-mini";
 const COST_PER_ANSWER = 0.003;
 export const CORE_LABELS = [
 	"Affordable",
