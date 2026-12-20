@@ -1,6 +1,7 @@
 .env
 # Client setups (names, prompts, competitors) stay out of the public repo; they live in Supabase.
 clients/*.json
+clients/*.txt
 !clients/example.json
 supabase/.temp/
 supabase/.branches/

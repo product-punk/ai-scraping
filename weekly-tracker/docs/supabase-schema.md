@@ -238,6 +238,21 @@ status, overrides and notes on `/admin` (`admin_outreach`, `admin_outreach_updat
 
 Never edit `kind` by hand to change a target; use the Target override on `/admin` so the next review doesn't fight it.
 
+### Google AI Overview (`aio_keywords`; migration `20261220000000_google_aio.sql`)
+
+Google AI Overview is tracked per keyword, not per prompt, and scraped as its own batch.
+
+| Table / column | Notes |
+|---|---|
+| `aio_keywords` | one row per client keyword: `keyword` (1-200 chars, unique per client ignoring case), `position`, `archived` / `archived_at`, `created_by`. Edited on `/admin` (`admin_keywords`: add, archive, restore, forget) or `client.ts keywords <slug> add <file>` |
+| `clients.aio_active` | the client's Monday AI Overview switch (default off; `admin_set_client_aio`, `client.ts aio <slug> on\|off`). The global switch still wins |
+| `batches.kind` | `chat` (ChatGPT sources) or `aio`. The dashboard keeps a separate timeline per kind; "latest batch" always means latest of a kind |
+| `runs.provider = 'google-aio'` | `runs.prompt` holds the keyword. Also `aio_shown` (Google showed an AI Overview), `organic_rank` / `organic_url` (client's best position in the organic top 10) |
+| `citations.kind` | AIO only: `inline` (link inside the answer) or `reference` (source card) |
+| `run_requests.kind` | `chat` or `aio`, passed to the workflow as its `kind` input |
+
+Google gives its own redirect links (`google.com/goto`, `searchviewer`) in place of page URLs. The scraper recovers the real site from the organic `breadcrumb` and by matching source names, so an AIO citation's `domain` can be a business name (e.g. a local-pack firm) when no site could be matched. AIO runs never go into "All models" on the dashboard.
+
 ## 3. JSON shapes
 
 ### 3.1 `clients.competitors` (array)

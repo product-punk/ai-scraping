@@ -1,6 +1,7 @@
 name: Weekly AI visibility scrape
 
-# Mondays: the standard weekly scrape (both switches apply).
+# Mondays: the standard weekly scrape (both switches apply). It also scrapes Google AI Overview
+# keywords for clients whose AIO switch is on (clients.aio_active, off by default).
 # Any time: /admin "Run now" and one-off scheduled runs. Supabase calls workflow_dispatch with
 # one client and a run_requests id (supabase/migrations/20261203000000_admin_runs.sql); these
 # run regardless of the switches. It can also be started by hand from the Actions tab.
@@ -18,6 +19,10 @@ on:
         description: "Dry run: list clients and estimated cost, no API spend"
         type: boolean
         default: false
+      kind:
+        description: "What to scrape: chat (ChatGPT prompts), aio (Google AI Overview keywords) or both. Blank = chat for one client, both for all"
+        required: false
+        default: ""
       request_id:
         description: "run_requests id (set by Supabase; leave blank)"
         required: false
@@ -65,11 +70,13 @@ jobs:
           SENTIMENT_MODEL: ${{ vars.SENTIMENT_MODEL }}
           OPENAI_COMPARE_MODEL: ${{ vars.OPENAI_COMPARE_MODEL }}
           CLIENT: ${{ inputs.client }}
+          KIND: ${{ inputs.kind }}
           DRY_RUN: ${{ inputs.dry_run }}
           TRIGGER: ${{ github.event_name == 'schedule' && 'scheduled' || 'manual' }}
         run: |
           args="--trigger $TRIGGER"
           if [ -n "$CLIENT" ]; then args="$args --client $CLIENT"; fi
+          if [ -n "$KIND" ]; then args="$args --kind $KIND"; fi
           if [ "$DRY_RUN" = "true" ]; then args="$args --dry-run"; fi
           node weekly-tracker/scripts/run-weekly.ts $args
       # Newly cited domains get their categories from headless Claude Code (never an API
@@ -96,7 +103,14 @@ jobs:
             node weekly-tracker/scripts/categorise.ts --client "$slug" --export
             claude -p "Follow weekly-tracker/scripts/categorise-instructions.md exactly. To-do file: weekly-tracker/exports/$slug/categories-todo.json. Write weekly-tracker/exports/$slug/categories-done.json and nothing else. Judge every entry yourself and write the JSON file directly with the Write tool. Do not write or run scripts; you have no shell." \
               --model sonnet --allowedTools "Read,Write" --permission-mode acceptEdits --max-turns 30
-            node weekly-tracker/scripts/categorise.ts --client "$slug" --save "weekly-tracker/exports/$slug/categories-done.json" || echo "::warning::$slug: categories not saved (see above); run /weekly-tracker categorise locally."
+            # A refused (or missing) file goes back to Claude once, with the exact error.
+            if ! out=$(node weekly-tracker/scripts/categorise.ts --client "$slug" --save "weekly-tracker/exports/$slug/categories-done.json" 2>&1); then
+              echo "$out"
+              claude -p "Your categories file for $slug was refused. The error was: $(echo "$out" | tail -n 20). Follow weekly-tracker/scripts/categorise-instructions.md exactly, fix the problems, and write weekly-tracker/exports/$slug/categories-done.json again (to-do file: weekly-tracker/exports/$slug/categories-todo.json). Write the JSON file directly with the Write tool. Do not write or run scripts; you have no shell." \
+                --model sonnet --allowedTools "Read,Write" --permission-mode acceptEdits --max-turns 30
+              out=$(node weekly-tracker/scripts/categorise.ts --client "$slug" --save "weekly-tracker/exports/$slug/categories-done.json" 2>&1) || echo "::warning::$slug: categories not saved after a retry; run /weekly-tracker categorise locally."
+            fi
+            echo "$out"
           done
       # Competitors the client didn't list: headless Claude Code reviews brands in the answers'
       # ranked lists and cited sites in the client's competitor categories, following
@@ -122,7 +136,14 @@ jobs:
             node weekly-tracker/scripts/competitors.ts --client "$slug" --export
             claude -p "Follow weekly-tracker/scripts/competitors-instructions.md exactly. To-do file: weekly-tracker/exports/$slug/competitors-todo.json. Write weekly-tracker/exports/$slug/competitors-done.json and nothing else. Judge every entry yourself and write the JSON file directly with the Write tool. Do not write or run scripts; you have no shell." \
               --model sonnet --allowedTools "Read,Write" --permission-mode acceptEdits --max-turns 40
-            node weekly-tracker/scripts/competitors.ts --client "$slug" --save "weekly-tracker/exports/$slug/competitors-done.json" || echo "::warning::$slug: competitor review not saved (see above); run /weekly-tracker competitors locally."
+            # A refused (or missing) file goes back to Claude once, with the exact error.
+            if ! out=$(node weekly-tracker/scripts/competitors.ts --client "$slug" --save "weekly-tracker/exports/$slug/competitors-done.json" 2>&1); then
+              echo "$out"
+              claude -p "Your competitor review for $slug was refused. The error was: $(echo "$out" | tail -n 20). Follow weekly-tracker/scripts/competitors-instructions.md exactly, fix the problems, and write weekly-tracker/exports/$slug/competitors-done.json again (to-do file: weekly-tracker/exports/$slug/competitors-todo.json). Write the JSON file directly with the Write tool. Do not write or run scripts; you have no shell." \
+                --model sonnet --allowedTools "Read,Write" --permission-mode acceptEdits --max-turns 40
+              out=$(node weekly-tracker/scripts/competitors.ts --client "$slug" --save "weekly-tracker/exports/$slug/competitors-done.json" 2>&1) || echo "::warning::$slug: competitor review not saved after a retry; run /weekly-tracker competitors locally."
+            fi
+            echo "$out"
           done
       # Tell /admin how it went (done / skipped / failed), whatever happened above.
       - name: Report the result to the admin page

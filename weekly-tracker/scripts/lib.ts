@@ -46,6 +46,8 @@ export interface Client {
 	language_code: string;
 	include_openai: boolean;
 	active: boolean;
+	/** Monday Google AI Overview scrape for this client (off by default). */
+	aio_active?: boolean;
 }
 
 export interface Citation {
@@ -53,6 +55,8 @@ export interface Citation {
 	url: string;
 	domain: string;
 	title: string | null;
+	/** Google AI Overview only: a link inside the answer text, or a source card beside it. */
+	kind?: "inline" | "reference";
 }
 
 export interface SearchResult {
@@ -69,6 +73,8 @@ export interface ScrapeResult {
 	searchResults: SearchResult[];
 	webQueries: string[];
 	modelVersion: string;
+	/** Google AI Overview only: whether Google showed an AI Overview for the keyword. */
+	aioShown?: boolean;
 }
 
 // ---------- Supabase (PostgREST over fetch) ----------
@@ -172,6 +178,136 @@ export async function scrapeChatGpt(prompt: string, locationCode: number, langua
 		webQueries: [], // ChatGPT's scraper doesn't expose the fan-out query strings
 		modelVersion: result.model ?? "chatgpt",
 	};
+}
+
+// ---------- DataForSEO: Google AI Overview (per keyword) ----------
+
+// The AI Overview comes on a normal Google results page (Organic SERP endpoint). Asked with
+// load_async_ai_overview, DataForSEO waits for Google to generate it; without that most
+// keywords come back with only a cached Overview or none. The same page gives the organic
+// top 10, stored as search results (the client's organic rank comes from them).
+// Google now hands DataForSEO its own redirect links (google.com/goto?url=<encrypted>,
+// google.com/searchviewer for business cards) in place of the real page URLs, and the redirect
+// can't be decoded. So the real site is recovered from what else the response says:
+//   organic results: the breadcrumb ("https://www.ashbylaw.example › conveyancing").
+//   AI Overview links / source cards: only a site name ("Ashby & Co Solicitors Riverton"),
+//     matched against the organic results' site names, then the client's and competitors'
+//     names (`known`), then a domain written in the title ("ashbylaw.example - Conveyancing").
+// What can't be matched is kept under its site name so the count stays honest.
+const isGoogleLink = (u: unknown) => typeof u === "string" && /^https?:\/\/(www\.)?google\.[a-z.]+\/(goto|url|searchviewer|search)\b/i.test(u);
+const normName = (v: unknown) => String(v ?? "").toLowerCase().replace(/&/g, " and ").replace(/[^a-z0-9]+/g, "");
+const bareHost = (h: string) => h.replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/[\/:?#].*$/, "").toLowerCase();
+function hostOfBreadcrumb(b: unknown): string | null {
+	const m = typeof b === "string" ? b.match(/^\s*(https?:\/\/)?([^\s›/]+\.[a-z]{2,})/i) : null;
+	return m ? bareHost(m[2]) : null;
+}
+function domainInText(...texts: unknown[]): string | null {
+	for (const t of texts) {
+		const m = typeof t === "string" ? t.toLowerCase().match(/\b((?:[a-z0-9-]+\.)+(?:ie|com|co\.uk|uk|org|net|io|eu|in|au|ca|us|info|biz|law|legal))\b/) : null;
+		if (m) return bareHost(m[1]);
+	}
+	return null;
+}
+
+// Platforms Google's source cards name without a domain ("Reddit", "Facebook").
+const PLATFORMS: Record<string, string> = {
+	reddit: "reddit.com", facebook: "facebook.com", youtube: "youtube.com", linkedin: "linkedin.com", instagram: "instagram.com",
+	quora: "quora.com", tiktok: "tiktok.com", wikipedia: "wikipedia.org", x: "x.com", twitter: "x.com", medium: "medium.com",
+	yelp: "yelp.com", tripadvisor: "tripadvisor.com", trustpilot: "trustpilot.com", bark: "bark.com", boardsie: "boards.ie",
+};
+/** `known`: names (client, competitors and their aliases) mapped to their domain. */
+export async function scrapeGoogleAio(keyword: string, locationCode: number, languageCode: string, known: Record<string, string> = {}): Promise<ScrapeResult> {
+	if (keyword.length > 700) throw new Error("Keyword longer than 700 characters (Google SERP limit)");
+	const auth = Buffer.from(`${env("DATAFORSEO_LOGIN")}:${env("DATAFORSEO_PASSWORD")}`).toString("base64");
+	const res = await fetch("https://api.dataforseo.com/v3/serp/google/organic/live/advanced", {
+		method: "POST",
+		headers: { Authorization: `Basic ${auth}`, "Content-Type": "application/json" },
+		body: JSON.stringify([
+			{ keyword, location_code: locationCode, language_code: languageCode, depth: 10, load_async_ai_overview: true },
+		]),
+		signal: AbortSignal.timeout(300_000),
+	});
+	const json = (await res.json()) as any;
+	const task = json?.tasks?.[0];
+	if (!res.ok || json?.status_code !== 20000 || task?.status_code !== 20000) {
+		throw new Error(`DataForSEO error: ${task?.status_message ?? json?.status_message ?? res.status}`);
+	}
+	const result = task?.result?.[0];
+	if (!result) throw new Error("DataForSEO returned no result");
+	const items: any[] = Array.isArray(result.items) ? result.items : [];
+	const aio = items.find((i) => i?.type === "ai_overview");
+
+	// Organic top 10, each with its real site.
+	const searchResults: SearchResult[] = items
+		.filter((i) => i?.type === "organic")
+		.map((o) => {
+			const direct = typeof o?.url === "string" && !isGoogleLink(o.url) ? o.url : null;
+			const host = direct ? bareHost(new URL(direct).hostname) : hostOfBreadcrumb(o?.breadcrumb) ?? (o?.domain && !/google\./.test(o.domain) ? bareHost(String(o.domain)) : null);
+			return {
+				position: Number(o.rank_group) || 0,
+				url: direct ?? (host ? `https://${host}` : null),
+				domain: host,
+				title: o?.title ?? null,
+				description: o?.description ?? null,
+			};
+		});
+
+	// Site name -> domain, from this page's organic results, then the known names.
+	const byName = new Map<string, string>();
+	items.filter((i) => i?.type === "organic").forEach((o, i) => {
+		const d = searchResults[i]?.domain;
+		if (d) for (const n of [o?.website_name, o?.title]) if (normName(n) && !byName.has(normName(n))) byName.set(normName(n), d);
+	});
+	for (const [n, d] of Object.entries(known)) if (normName(n) && d && !byName.has(normName(n))) byName.set(normName(n), bareHost(d));
+	const resolve = (url: unknown, source: unknown, title: unknown): { url: string; domain: string } | null => {
+		if (typeof url === "string" && url.startsWith("http") && !isGoogleLink(url)) {
+			try { return { url, domain: bareHost(new URL(url).hostname) }; } catch { /* fall through */ }
+		}
+		// Google business-profile cards name "Google" as the source; the business is in the title.
+		if (/^google( maps)?$/i.test(String(source ?? "").trim())) source = null;
+		const ns = normName(source), nt = normName(title);
+		let d = (ns && byName.get(ns)) || (nt && byName.get(nt)) || (ns && PLATFORMS[ns]) || null;
+		// A known name inside the source or title ("Ashby & Company Solicitors - Riverton").
+		if (!d) for (const [n, dom] of byName) if (n.length >= 5 && ((ns && ns.includes(n)) || (nt && nt.includes(n)))) { d = dom; break; }
+		d ??= domainInText(source, title);
+		if (d) return { url: `https://${d}`, domain: d };
+		const label = String(source || title || "").trim();
+		return label ? { url: typeof url === "string" ? url : "", domain: label.toLowerCase() } : null;
+	};
+
+	let text = "";
+	const raw: { url: unknown; source: unknown; title: unknown; kind: "inline" | "reference" }[] = [];
+	if (aio) {
+		const parts: any[] = Array.isArray(aio.items) ? aio.items : [];
+		text = typeof aio.markdown === "string" && aio.markdown.trim()
+			? aio.markdown
+			: parts.map((p) => (typeof p?.markdown === "string" ? p.markdown : typeof p?.text === "string" ? p.text : "")).filter(Boolean).join("\n\n");
+		// Links inside the answer first (in reading order), then the source cards.
+		for (const p of parts) for (const l of Array.isArray(p?.links) ? p.links : []) raw.push({ url: l?.url, source: l?.source, title: l?.title, kind: "inline" });
+		const refs = [...(Array.isArray(aio.references) ? aio.references : []), ...parts.flatMap((p) => (Array.isArray(p?.references) ? p.references : []))];
+		for (const r of refs) raw.push({ url: r?.url, source: r?.source, title: r?.title, kind: "reference" });
+	}
+	const seen = new Set<string>();
+	const citations: Citation[] = [];
+	for (const r of raw) {
+		const hit = resolve(r.url, r.source, r.title);
+		if (!hit) continue;
+		const title = typeof r.title === "string" && r.title.trim() ? r.title.trim() : typeof r.source === "string" ? r.source : null;
+		const key = `${hit.domain}|${title}`;
+		if (seen.has(key)) continue;
+		seen.add(key);
+		citations.push({ position: citations.length, url: hit.url, domain: hit.domain, title, kind: r.kind });
+	}
+	return { text, citations, searchResults, webQueries: [], modelVersion: "google-aio", aioShown: !!aio };
+}
+
+/** The client's best organic position (1-10) among a SERP's results, with its URL. */
+export function organicRankOf(results: SearchResult[], domain: string): { rank: number | null; url: string | null } {
+	const d = domain.replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "").toLowerCase();
+	const hit = results
+		.filter((r) => r.domain && (r.domain === d || r.domain.endsWith(`.${d}`)))
+		.sort((a, b) => a.position - b.position)[0];
+	return { rank: hit ? hit.position : null, url: hit?.url ?? null };
 }
 
 // ---------- OpenAI API directly (the raw model, with web search) ----------

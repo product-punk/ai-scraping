@@ -4,6 +4,9 @@
 //   node weekly-tracker/scripts/client.ts upsert weekly-tracker/clients/acme.json
 //   node weekly-tracker/scripts/client.ts list
 //   node weekly-tracker/scripts/client.ts weekly acme on|off   # include in the Monday scrape (new clients start off)
+//   node weekly-tracker/scripts/client.ts aio acme on|off      # Monday Google AI Overview scrape (off by default)
+//   node weekly-tracker/scripts/client.ts keywords acme add <file>   # add AIO keywords (one per line)
+//   node weekly-tracker/scripts/client.ts keywords acme list         # active and removed AIO keywords
 //   node weekly-tracker/scripts/client.ts user add acme acme-marketing [password]   # dashboard login for a client
 //   node weekly-tracker/scripts/client.ts user reset acme-marketing [password]      # new password, signs them out
 //   node weekly-tracker/scripts/client.ts user remove acme-marketing  |  user list [acme]
@@ -145,6 +148,39 @@ async function globalCmd(state?: string) {
 	for (const l of log) console.log(`  ${l.created_at.slice(0, 16)}  ${l.clients.slug}: ${l.enabled ? "on" : "off"} by ${l.username}`);
 }
 
+/** This client's Monday Google AI Overview scrape (clients.aio_active; off by default). */
+async function setAio(slug: string, on: boolean) {
+	const rows = await sb<Client[]>("PATCH", `clients?slug=eq.${encodeURIComponent(slug)}`, { aio_active: on });
+	console.log(rows.length ? `${slug}: Monday Google AI Overview scrape ${on ? "ON" : "OFF"}` : `No client "${slug}"`);
+}
+
+/** AIO keywords (aio_keywords table): add from a file, one per line, or list. Removing is on /admin. */
+async function keywordsCmd([slug, sub, file]: string[]) {
+	const [c] = await sb<{ id: string }[]>("GET", `clients?select=id&slug=eq.${encodeURIComponent(slug ?? "")}`);
+	if (!c) throw new Error(`No client "${slug}"`);
+	const stored = await sb<{ keyword: string; archived: boolean; position: number }[]>("GET", `aio_keywords?select=keyword,archived,position&client_id=eq.${c.id}&order=position,created_at`);
+	if (sub === "list") {
+		const active = stored.filter((k) => !k.archived), removed = stored.filter((k) => k.archived);
+		active.forEach((k, i) => console.log(`${String(i + 1).padStart(3)}. ${k.keyword}`));
+		console.log(`${active.length} active${removed.length ? `, ${removed.length} removed: ${removed.map((k) => k.keyword).join(", ")}` : ""}`);
+		return;
+	}
+	if (sub !== "add" || !file) throw new Error("Usage: keywords <slug> add <file> | keywords <slug> list");
+	const have = new Set(stored.map((k) => k.keyword.toLowerCase()));
+	const seen = new Set<string>();
+	const fresh: string[] = [];
+	for (const line of readFileSync(file, "utf8").split(/\r?\n/)) {
+		const k = line.trim().replace(/\s+/g, " ");
+		if (!k || seen.has(k.toLowerCase())) continue;
+		seen.add(k.toLowerCase());
+		if (k.length > 200) throw new Error(`Keyword longer than 200 characters: ${k}`);
+		if (!have.has(k.toLowerCase())) fresh.push(k);
+	}
+	let pos = stored.reduce((m, k) => Math.max(m, k.position), 0);
+	if (fresh.length) await sb("POST", "aio_keywords", fresh.map((keyword) => ({ client_id: c.id, keyword, position: ++pos, created_by: "client.ts" })), "return=minimal");
+	console.log(`${slug}: ${fresh.length} keyword(s) added, ${seen.size - fresh.length} already there. Removed ones are restored on /admin.`);
+}
+
 async function userCmd([sub, a, b, c]: string[]) {
 	if (sub === "add" && a && b) return setUser(a, b, c);
 	if (sub === "reset" && a) {
@@ -255,11 +291,13 @@ async function main() {
 	if (cmd === "list") return list();
 	if ((cmd === "pause" || cmd === "resume") && arg) return setActive(arg, cmd === "resume");
 	if (cmd === "weekly" && arg && ["on", "off"].includes(process.argv[4] ?? "")) return setActive(arg, process.argv[4] === "on");
+	if (cmd === "aio" && arg && ["on", "off"].includes(process.argv[4] ?? "")) return setAio(arg, process.argv[4] === "on");
+	if (cmd === "keywords") return keywordsCmd(process.argv.slice(3));
 	if (cmd === "user") return userCmd(process.argv.slice(3));
 	if (cmd === "global") return globalCmd(arg);
 	if (cmd === "admin") return adminCmd(process.argv.slice(3));
 	if (cmd === "runner") return runnerCmd(process.argv.slice(3));
-	console.error("Usage: client.ts upsert <file.json> [--replace-prompts] | list | weekly <slug> on|off | user add <client> <username> [pw] | user reset <username> [pw] | user remove <username> | user list [client] | global on|off|status | admin add|reset <username> [pw] | runner token|status");
+	console.error("Usage: client.ts upsert <file.json> [--replace-prompts] | list | weekly <slug> on|off | aio <slug> on|off | keywords <slug> add <file>|list | user add <client> <username> [pw] | user reset <username> [pw] | user remove <username> | user list [client] | global on|off|status | admin add|reset <username> [pw] | runner token|status");
 	process.exit(1);
 }
 

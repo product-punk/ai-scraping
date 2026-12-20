@@ -5,8 +5,9 @@
 // browser never sees table rows directly. Runs are started by Supabase, which calls the
 // GitHub workflow; this page only creates the request and shows its status.
 
-const COST = { chatgpt: 0.004, openai: 0.01, sentiment: 0.003 }; // same as scripts/run-weekly.ts
-const SOURCES = { "chatgpt-scraped": "Live ChatGPT", "openai-api": "OpenAI API" };
+const COST = { chatgpt: 0.004, openai: 0.01, aio: 0.004, sentiment: 0.003 }; // same as scripts/run-weekly.ts
+const SOURCES = { "chatgpt-scraped": "Live ChatGPT", "openai-api": "OpenAI API", "google-aio": "Google AI Overview" };
+const aioCost = (n) => n * (COST.aio + COST.sentiment);
 const REGIONS = { 2840: "US", 2826: "UK", 2124: "Canada", 2036: "Australia", 2356: "India", 2276: "Germany", 2250: "France", 2724: "Spain", 2372: "Ireland" };
 const KEY = "aeo-admin-session";
 const S = { q: "", weekly: "all", status: "all" };
@@ -74,6 +75,7 @@ const ACTIVE_RUN = new Set(["queued", "dispatched", "running"]);
 const RUN_LABEL = { queued: "Queued", dispatched: "Sent to GitHub", running: "Running", done: "Done", failed: "Failed", skipped: "Skipped" };
 const RUN_CLS = { queued: "info", dispatched: "info", running: "info", done: "good", failed: "bad", skipped: "off" };
 const SOURCE_LABEL = { manual: "Run now", once: "Scheduled run" };
+const KIND_LABEL = { chat: "ChatGPT", aio: "Google AI Overview" };
 const myTz = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch { return "UTC"; } };
 function nextMonday() {
 	const d = new Date();
@@ -95,6 +97,8 @@ const ERRORS = {
 	too_many: "A client can have at most 500 active prompts.", last_prompt: "A client needs at least one active prompt.", keyword: "Keyword is too long.",
 	run_at: "Pick a date and time.", past: "That time is in the past.", note: "Note is too long (300 characters max).",
 	schedule: "That scheduled run has already started or was removed.", action: "Unknown action.",
+	no_keywords: "This client has no AI Overview keywords to run.", kw_too_long: "Keywords can be at most 200 characters.",
+	kw_too_many: "A client can have at most 500 active keywords.",
 };
 const errText = (e) => ERRORS[e] || e;
 
@@ -190,8 +194,8 @@ function render() {
 			<span class="count">${rows.length} of ${clients.length}</span>
 		</div>
 		<div class="scroll"><table>
-			<thead><tr><th>Client</th><th>Status</th><th>Dashboard logins</th><th>Last scrape</th><th>Next run</th><th class="num">Prompts</th><th class="num">Competitors</th><th>Sources</th><th class="num">$/run</th><th>Weekly</th></tr></thead>
-			<tbody>${rows.map(rowHtml).join("") || `<tr><td colspan="10" class="empty">No clients match these filters.</td></tr>`}</tbody>
+			<thead><tr><th>Client</th><th>Status</th><th>Dashboard logins</th><th>Last scrape</th><th>Next run</th><th class="num">Prompts</th><th class="num">AIO keywords</th><th class="num">Competitors</th><th>Sources</th><th class="num">$/run</th><th>Weekly</th></tr></thead>
+			<tbody>${rows.map(rowHtml).join("") || `<tr><td colspan="11" class="empty">No clients match these filters.</td></tr>`}</tbody>
 		</table></div>
 		<div class="note">Passwords can't be shown: only a one-way hash of each password is stored. Use "Reset" to issue a new password; it is shown once and signs that user out everywhere.</div>
 	</div>
@@ -226,6 +230,7 @@ function rowHtml(c) {
 		<td>${last}</td>
 		<td>${esc(nx.text)}<div class="muted">${esc(nx.sub)}</div></td>
 		<td class="num">${c.prompts}${c.archived ? `<div class="muted">${c.archived} removed</div>` : ""}</td>
+		<td class="num">${c.aio_keywords ?? 0}<div class="muted">Monday ${c.aio_active ? "on" : "off"}</div></td>
 		<td class="num">${c.competitors}</td>
 		<td>${esc(sources)}</td>
 		<td class="num">${costOf(c).toFixed(2)}</td>
@@ -341,6 +346,8 @@ function route() {
 	return false;
 }
 const CV = { q: "", sel: new Set(), edit: null, showRemoved: false };
+// Google AI Overview keywords section: search, selection, removed list, sheet preview.
+const KV = { q: "", sel: new Set(), showRemoved: false, sheet: null };
 // Outreach section state: view = "relevance" | "all" | a category name.
 const OV = { view: "relevance", q: "", sel: new Set() };
 // Citations export: which batches, which category, cited only or also search results.
@@ -384,6 +391,7 @@ async function openClient(slug, { quiet = false } = {}) {
 	if (res.error) { toast(errText(res.error)); location.hash = ""; return; }
 	if (CLIENT?.client.slug !== slug) {
 		Object.assign(CV, { q: "", sel: new Set(), edit: null, showRemoved: false });
+		Object.assign(KV, { q: "", sel: new Set(), showRemoved: false, sheet: null });
 		Object.assign(OV, { view: "relevance", q: "", sel: new Set() });
 		Object.assign(XV, { scope: "latest", cat: "", source: "cited", busy: false });
 	}
@@ -422,7 +430,7 @@ function renderClient() {
 
 	<div class="grid">
 		<div class="card c12 global">
-			<div><h2>Extra run</h2>
+<div><h2>Extra run · ChatGPT</h2>
 				<p>For a client's request, on top of the Monday scrape. Scrapes all ${c.prompts.length} active prompts${c.include_openai ? " in live ChatGPT and the OpenAI API" : " in live ChatGPT"}, scores sentiment and updates the client's dashboard as a normal scrape. Runs even when weekly scraping is off. About <b>$${cost.toFixed(2)}</b> per run.</p>
 				${active ? `<p class="live"><span class="pill ${RUN_CLS[active.status]}">${RUN_LABEL[active.status]}</span> requested ${esc(fmtDateTime(active.created_at))} by ${esc(active.requested_by)}${active.gh_run_url ? ` · <a href="${esc(active.gh_run_url)}" target="_blank" rel="noopener">GitHub log</a>` : ""}. This page refreshes by itself.</p>` : ""}</div>
 			<button class="btn solid big" id="run-now" type="button" ${active ? "disabled" : ""}>${active ? "Run in progress" : "Run now"}</button>
@@ -476,6 +484,7 @@ function renderClient() {
 		</div>
 	</div>
 
+	${keywordsCard(active)}
 	${outreachCard()}
 	${exportCard()}
 
@@ -486,7 +495,7 @@ function renderClient() {
 				<thead><tr><th>Requested</th><th>How</th><th>Status</th><th>Result</th></tr></thead>
 				<tbody>${requests.map((r) => `<tr>
 					<td>${esc(fmtDateTime(r.created_at))}<div class="muted">${esc(r.requested_by)}</div></td>
-					<td>${esc(SOURCE_LABEL[r.source] || r.source)}</td>
+						<td>${esc(SOURCE_LABEL[r.source] || r.source)}<div class="muted">${esc(KIND_LABEL[r.kind || "chat"])}</div></td>
 					<td><span class="pill ${RUN_CLS[r.status]}">${RUN_LABEL[r.status] || esc(r.status)}</span></td>
 					<td>${esc(r.message || (r.runs_expected ? `${r.runs_saved} of ${r.runs_expected} answers` : ""))}${r.gh_run_url ? ` <a href="${esc(r.gh_run_url)}" target="_blank" rel="noopener">GitHub log</a>` : ""}</td></tr>`).join("") || `<tr><td colspan="4" class="empty">No runs requested from here yet. Last scrape: ${esc(ov.last_batch ? fmtDateTime(ov.last_batch.started_at) : "never")}.</td></tr>`}</tbody>
 			</table></div>
@@ -497,6 +506,187 @@ function renderClient() {
 		</div>
 	</div>`;
 	bindClient();
+}
+
+// ---------- Google AI Overview keywords (admin_keywords / admin_set_client_aio) ----------
+const kwText = (k) => (typeof k === "string" ? k : k.keyword);
+function keywordsShown() {
+	const q = KV.q.trim().toLowerCase();
+	return (CLIENT.client.aio_keywords || []).filter((k) => !q || kwText(k).toLowerCase().includes(q));
+}
+// Whether Google showed an AI Overview for the keyword on its latest check.
+function triggersCell(k) {
+	if (k.aio_shown == null) return `<span class="muted">Not checked yet</span>`;
+	return `<span class="pill ${k.aio_shown ? "good" : "off"}">${k.aio_shown ? "Yes" : "No"}</span><div class="muted small">${esc(fmtDateTime(k.checked_at))}</div>`;
+}
+function keywordsCard(active) {
+	const c = CLIENT.client;
+	const all = c.aio_keywords || [], removed = c.archived_aio_keywords || [];
+	const shown = keywordsShown();
+	const checked = all.filter((k) => k.aio_shown != null), triggering = checked.filter((k) => k.aio_shown).length;
+	const mondayNote = !c.aio_active ? "Monday AI Overview scrape is off for this client." : !CLIENT.global ? "Monday scrape is paused for all clients (global switch)." : `Included in the Monday scrape (next ${fmtDateTime(nextMonday())}).`;
+	const sheet = KV.sheet;
+	return `<div class="grid"><div class="card c12">
+		<div class="sec-title"><h2>Google AI Overview keywords <span class="muted">${all.length} active${removed.length ? ` · ${removed.length} removed` : ""}${checked.length ? ` · ${triggering} of ${checked.length} trigger an AI Overview` : ""}</span></h2>
+			<label class="switch"><input type="checkbox" id="k-aio" ${c.aio_active ? "checked" : ""} aria-label="Monday AI Overview scrape for ${esc(c.name)}"><span class="track"></span><span>Monday AI Overview</span></label></div>
+		<p class="muted">Keywords as people type them into Google. Each run checks every keyword in ${esc(REGIONS[c.location_code] || c.location_code)}: whether Google shows an AI Overview, whether ${esc(c.name)} is named or cited in it, and ${esc(c.name)}'s organic rank. ${esc(mondayNote)}</p>
+		<div class="kw-run"><button class="btn solid" id="k-run" type="button" ${active || !all.length ? "disabled" : ""}>${active ? "Run in progress" : "Run AI Overview now"}</button>
+			<span class="muted">All ${all.length} keywords, about <b>$${aioCost(all.length).toFixed(2)}</b>. Runs even when the Monday switches are off.</span></div>
+		<form id="k-form" class="add-form">
+			<label class="fld grow">Add keywords (one per line)<textarea id="k-text" rows="3" placeholder="conveyancing solicitor riverton"></textarea></label>
+			<div class="form-actions"><label class="upload"><input type="file" id="k-file" accept=".xlsx,.xls,.csv,.txt"><span>Upload sheet</span></label><button type="submit" class="btn solid">Add keywords</button></div>
+		</form>
+		${sheet ? `<div class="sheet-preview"><b>${esc(sheet.name)}</b>: ${sheet.keywords.length} keyword${sheet.keywords.length === 1 ? "" : "s"} found${sheet.column ? ` in column "${esc(sheet.column)}"` : " in the first column"}${sheet.tab ? ` of tab "${esc(sheet.tab)}"` : ""}.
+			<div class="muted small">${esc(sheet.keywords.slice(0, 8).join(" · "))}${sheet.keywords.length > 8 ? ` · +${sheet.keywords.length - 8} more` : ""}</div>
+			<div class="row-end"><button class="btn" type="button" id="k-sheet-cancel">Cancel</button><button class="btn solid" type="button" id="k-sheet-add" ${sheet.keywords.length ? "" : "disabled"}>Add ${sheet.keywords.length} keywords</button></div></div>` : ""}
+		<div class="filters">
+			<input type="search" id="k-q" placeholder="Search keywords" value="${esc(KV.q)}" aria-label="Search keywords">
+			<span class="count">${shown.length} of ${all.length}</span>
+			<button class="btn" type="button" id="k-remove" ${KV.sel.size ? "" : "disabled"}>Remove selected (${KV.sel.size})</button>
+		</div>
+		<div class="scroll"><table class="prompts">
+			<thead><tr><th class="chk"><input type="checkbox" id="k-all" aria-label="Select all shown" ${shown.length && shown.every((k) => KV.sel.has(kwText(k))) ? "checked" : ""}></th><th>#</th><th>Keyword</th><th title="Whether Google showed an AI Overview for this keyword on its latest check">Triggers AI Overview</th><th></th></tr></thead>
+			<tbody>${shown.map((k) => `<tr>
+				<td class="chk"><input type="checkbox" data-ksel="${esc(kwText(k))}" ${KV.sel.has(kwText(k)) ? "checked" : ""} aria-label="Select keyword"></td>
+				<td class="num muted">${all.indexOf(k) + 1}</td>
+				<td>${esc(kwText(k))}</td>
+				<td>${triggersCell(k)}</td>
+				<td><button class="linkbtn danger" type="button" data-kremove="${esc(kwText(k))}">Remove</button></td></tr>`).join("") || `<tr><td colspan="5" class="empty">${all.length ? "No keywords match." : "No keywords yet. Add them above or upload a sheet."}</td></tr>`}</tbody>
+		</table></div>
+		${removed.length ? `<button class="linkbtn" type="button" id="k-toggle-removed" aria-expanded="${KV.showRemoved}">${KV.showRemoved ? "Hide" : "Show"} removed keywords (${removed.length})</button>
+			${KV.showRemoved ? `<div class="scroll"><table class="prompts removed"><tbody>${removed.map((k) => `<tr><td>${esc(k)}</td>
+				<td class="row-btns"><button class="linkbtn" type="button" data-krestore="${esc(k)}">Restore</button><button class="linkbtn danger" type="button" data-kforget="${esc(k)}">Delete for good</button></td></tr>`).join("")}</tbody></table></div>` : ""}` : ""}
+	</div></div>`;
+}
+
+// A keyword sheet: .csv/.txt, or .xlsx/.xls (first tab whose name mentions "keyword", else the
+// first tab). Takes the column headed "Keyword" (or "Keywords", "Search term", "Query"),
+// otherwise the first column. Blank cells and repeats are dropped.
+async function readKeywordSheet(file) {
+	let rows, tab = null;
+	if (/\.(csv|txt)$/i.test(file.name)) {
+		const text = await file.text();
+		rows = text.split(/\r?\n/).map((line) => (/\.csv$/i.test(file.name) ? parseCsvLine(line) : [line]));
+	} else {
+		const XLSX = await loadXlsx();
+		const wb = XLSX.read(await file.arrayBuffer(), { type: "array" });
+		tab = wb.SheetNames.find((n) => /keyword/i.test(n)) || wb.SheetNames[0];
+		rows = XLSX.utils.sheet_to_json(wb.Sheets[tab], { header: 1, blankrows: false, defval: "" });
+	}
+	const isHead = (v) => /^(keywords?|search terms?|search quer(y|ies)|quer(y|ies)|aio keywords?)$/i.test(String(v).trim());
+	let col = 0, start = 0, column = null;
+	const hr = rows.slice(0, 10).findIndex((r) => r.some(isHead));
+	if (hr >= 0) { col = rows[hr].findIndex(isHead); start = hr + 1; column = String(rows[hr][col]).trim(); }
+	const seen = new Set(), keywords = [];
+	for (const r of rows.slice(start)) {
+		const k = String(r[col] ?? "").trim().replace(/\s+/g, " ");
+		if (!k || seen.has(k.toLowerCase()) || isHead(k)) continue;
+		seen.add(k.toLowerCase());
+		keywords.push(k);
+	}
+	return { name: file.name, tab, column, keywords };
+}
+function parseCsvLine(line) {
+	const out = [];
+	let cur = "", q = false;
+	for (let i = 0; i < line.length; i++) {
+		const ch = line[i];
+		if (q) { if (ch === '"' && line[i + 1] === '"') { cur += '"'; i++; } else if (ch === '"') q = false; else cur += ch; }
+		else if (ch === '"') q = true;
+		else if (ch === ",") { out.push(cur); cur = ""; }
+		else cur += ch;
+	}
+	out.push(cur);
+	return out;
+}
+
+async function keywordAction(action, keywords) {
+	const res = await call("admin_keywords", { p_slug: CLIENT.client.slug, p_action: action, p_keywords: keywords });
+	if (!res) return;
+	if (res.error) return toast(errText(res.error));
+	const parts = [];
+	if (res.added?.length) parts.push(`${res.added.length} added`);
+	if (res.restored?.length) parts.push(`${res.restored.length} restored`);
+	if (res.changed?.length) parts.push(`${res.changed.length} ${{ archive: "removed", restore: "restored", forget: "deleted" }[action] || "changed"}`);
+	if (res.skipped?.length) parts.push(`${res.skipped.length} already there`);
+	toast(parts.join(", ") || "No change");
+	KV.sel.clear();
+	KV.sheet = null;
+	openClient(CLIENT.client.slug, { quiet: true });
+}
+
+function bindKeywords() {
+	const slug = CLIENT.client.slug;
+	const all = document.querySelectorAll.bind(document);
+	$("k-aio").addEventListener("change", async (e) => {
+		const want = e.target.checked, n = (CLIENT.client.aio_keywords || []).length;
+		if (want && !(await confirmBox(`Include ${CLIENT.client.name}'s ${n} keywords in the Monday AI Overview scrape? About $${aioCost(n).toFixed(2)} each week.`, "Turn on"))) { e.target.checked = false; return; }
+		e.target.disabled = true;
+		const res = await call("admin_set_client_aio", { p_slug: slug, p_enabled: want });
+		if (!res) return;
+		if (res.error) toast(errText(res.error));
+		else toast(`${slug}: Monday AI Overview ${want ? "on" : "off"}`);
+		const c = (DATA.clients || []).find((x) => x.slug === slug);
+		if (c && !res.error) c.aio_active = want;
+		openClient(slug, { quiet: true });
+	});
+	$("k-run").addEventListener("click", async () => {
+		const c = CLIENT.client, n = (c.aio_keywords || []).length;
+		if (!(await confirmBox(`Check all ${n} keywords in Google AI Overview for ${c.name} now? About $${aioCost(n).toFixed(2)}. The dashboard updates when it finishes.`, "Run now"))) return;
+		$("k-run").disabled = true;
+		const res = await call("admin_request_run", { p_slug: slug, p_kind: "aio" });
+		if (!res) return;
+		if (res.error) { toast(errText(res.error)); return openClient(slug, { quiet: true }); }
+		toast(res.status === "failed" ? `Couldn't start: ${res.message}` : "AI Overview run requested. GitHub picks it up in a few seconds.");
+		openClient(slug, { quiet: true });
+	});
+	$("k-form").addEventListener("submit", (e) => {
+		e.preventDefault();
+		const lines = $("k-text").value.split("\n").map((l) => l.trim()).filter(Boolean);
+		if (!lines.length) return toast("Nothing to add: no keywords given.");
+		keywordAction("add", lines);
+	});
+	$("k-file").addEventListener("change", async (e) => {
+		const file = e.target.files?.[0];
+		if (!file) return;
+		try {
+			KV.sheet = await readKeywordSheet(file);
+			if (!KV.sheet.keywords.length) toast("No keywords found in that sheet.");
+		} catch (err) {
+			toast(`Couldn't read the sheet: ${err.message}`);
+		}
+		renderClient();
+	});
+	$("k-sheet-cancel")?.addEventListener("click", () => { KV.sheet = null; renderClient(); });
+	$("k-sheet-add")?.addEventListener("click", () => keywordAction("add", KV.sheet.keywords));
+	$("k-q").addEventListener("input", (e) => {
+		KV.q = e.target.value;
+		const pos = e.target.selectionStart;
+		renderClient();
+		$("k-q").focus();
+		$("k-q").setSelectionRange(pos, pos);
+	});
+	$("k-all").addEventListener("change", (e) => { for (const k of keywordsShown()) e.target.checked ? KV.sel.add(kwText(k)) : KV.sel.delete(kwText(k)); renderClient(); });
+	all("[data-ksel]").forEach((el) => el.addEventListener("change", () => {
+		el.checked ? KV.sel.add(el.dataset.ksel) : KV.sel.delete(el.dataset.ksel);
+		$("k-remove").disabled = !KV.sel.size;
+		$("k-remove").textContent = `Remove selected (${KV.sel.size})`;
+	}));
+	$("k-remove").addEventListener("click", async () => {
+		const list = [...KV.sel];
+		if (!(await confirmBox(`Remove ${list.length} keyword${list.length === 1 ? "" : "s"}? They stop being checked from the next run. Past results stay, and you can restore them.`, "Remove"))) return;
+		keywordAction("archive", list);
+	});
+	all("[data-kremove]").forEach((b) => b.addEventListener("click", async () => {
+		if (!(await confirmBox(`Remove this keyword? It stops being checked from the next run. Past results stay, and you can restore it.\n\n"${b.dataset.kremove}"`, "Remove"))) return;
+		keywordAction("archive", [b.dataset.kremove]);
+	}));
+	$("k-toggle-removed")?.addEventListener("click", () => { KV.showRemoved = !KV.showRemoved; renderClient(); });
+	all("[data-krestore]").forEach((b) => b.addEventListener("click", () => keywordAction("restore", [b.dataset.krestore])));
+	all("[data-kforget]").forEach((b) => b.addEventListener("click", async () => {
+		if (!(await confirmBox(`Delete this keyword for good? It leaves the removed list. Results already collected stay on the dashboard.\n\n"${b.dataset.kforget}"`, "Delete for good"))) return;
+		keywordAction("forget", [b.dataset.kforget]);
+	}));
 }
 
 // ---------- outreach (admin_outreach / admin_outreach_update) ----------
@@ -613,7 +803,7 @@ async function exportCitations() {
 	const catPart = !XV.cat ? "all" : XV.cat === "__own" ? "own-site" : XV.cat === "__comp" ? "competitors" : slugPart(XV.cat);
 	downloadCsv(`${c.slug}-citations-${catPart}-${XV.scope}-${fileDate()}.csv`,
 		["Run date", "Engine", "Prompt", "Source", "Position", "Domain", "Category", "Site type", "Client's site", "Competitor", "Title", "URL"],
-		rows.map((r) => [String(r.run_date).slice(0, 10), r.provider === "openai-api" ? "OpenAI API" : "ChatGPT", r.prompt, r.source === "cited" ? "Cited" : "Search result",
+		rows.map((r) => [String(r.run_date).slice(0, 10), r.provider === "openai-api" ? "OpenAI API" : r.provider === "google-aio" ? "Google AI Overview" : "ChatGPT", r.prompt, r.source === "cited" ? "Cited" : "Search result",
 			r.position, r.base, r.category, r.site_type, r.own ? "Yes" : "", r.comp, r.title || "", r.url || ""]));
 	toast(`Downloaded ${rows.length} row${rows.length === 1 ? "" : "s"}`);
 }
@@ -675,7 +865,12 @@ function logText(l) {
 		case "prompts.archive": return `removed ${pl}`;
 		case "prompts.restore": return `restored ${pl}`;
 		case "prompts.forget": return `deleted ${pl} for good`;
-		case "run.manual": return "started a run";
+		case "run.manual": return d.kind === "aio" ? "started a Google AI Overview run" : "started a run";
+		case "keywords.add": return `added ${(d.keywords || []).length} AI Overview keyword${(d.keywords || []).length === 1 ? "" : "s"}`;
+		case "keywords.archive": return `removed ${(d.keywords || []).length} AI Overview keyword${(d.keywords || []).length === 1 ? "" : "s"}`;
+		case "keywords.restore": return `restored ${(d.keywords || []).length} AI Overview keyword${(d.keywords || []).length === 1 ? "" : "s"}`;
+		case "keywords.forget": return `deleted ${(d.keywords || []).length} AI Overview keyword${(d.keywords || []).length === 1 ? "" : "s"} for good`;
+		case "aio.weekly": return `switched the Monday AI Overview scrape ${d.enabled ? "on" : "off"}`;
 		case "client.create": return `added this client (${d.prompts} prompts, ${d.competitors} competitors, login ${d.username})`;
 		case "client.update": return "edited the client details";
 		case "schedule.save": return `scheduled a run for ${fmtDateTime(d.run_at)}${d.note ? ` (${d.note})` : ""}`;
@@ -814,6 +1009,7 @@ function bindClient() {
 		promptAction("archive", [b.dataset.remove]);
 	}));
 	$("toggle-removed")?.addEventListener("click", () => { CV.showRemoved = !CV.showRemoved; renderClient(); });
+	bindKeywords();
 	bindOutreach();
 	bindExport();
 	document.querySelectorAll("[data-restore]").forEach((b) => b.addEventListener("click", () => promptAction("restore", [b.dataset.restore])));

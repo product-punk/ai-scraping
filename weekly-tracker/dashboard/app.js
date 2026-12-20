@@ -1,6 +1,12 @@
 // Client AI-visibility dashboard: tabbed (Overview / Prompts / Visibility / Sentiment /
 // Citations / Fan-out / Insights) with a date-range, model, region and prompt filter bar.
 //
+// Google AI Overview (AI source "google-aio") is tracked per keyword, not per prompt: picking
+// it in the AI source menu shows the client's AIO keyword batches (batches.kind = 'aio'),
+// renames Prompts to Keywords, hides Fan-out (Google doesn't expose its searches) and adds
+// "Triggers AI Overview" and Google organic rank. It is never part of "All models", which
+// combines the ChatGPT sources only.
+//
 // Metric definitions match the aeo-data-analysis skill so dashboard and Excel agree:
 //   Visibility      = answers naming the brand / answers (run grain)
 //   Cited rate      = answers citing the brand's domain / answers
@@ -18,13 +24,20 @@
 // domain_categories / category_order), written by scripts/categorise.ts after every scrape.
 // A domain not categorised yet falls into "Other"; the dashboard never shows "Unclassified".
 
-const SOURCES = { "chatgpt-scraped": "Live ChatGPT", "openai-api": "OpenAI API" };
-const MODELS = { all: "All models", "chatgpt-scraped": "Live ChatGPT", "openai-api": "OpenAI API" };
+const AIO = "google-aio";
+const SOURCES = { "chatgpt-scraped": "Live ChatGPT", "openai-api": "OpenAI API", [AIO]: "Google AI Overview" };
+const MODELS = { all: "All models", "chatgpt-scraped": "Live ChatGPT", "openai-api": "OpenAI API", [AIO]: "Google AI Overview" };
 const MODEL_HINTS = {
-	all: "Both sources combined",
+	all: "Live ChatGPT and the OpenAI API combined (Google AI Overview is reported on its own)",
 	"chatgpt-scraped": "What people see on chatgpt.com, with web search",
 	"openai-api": "The OpenAI model answering directly",
+	[AIO]: "Google's AI summary above the search results, tracked per keyword",
 };
+const isAio = () => S.model === AIO;
+/** Words for what a row is: prompts for ChatGPT, keywords for Google AI Overview. */
+const W = () => (isAio() ? { one: "keyword", many: "keywords", One: "Keyword", Many: "Keywords" } : { one: "prompt", many: "prompts", One: "Prompt", Many: "Prompts" });
+/** The tracked list for the current source: the client's prompts, or its AIO keywords. */
+const itemList = () => (isAio() ? DATA.client.aio_keywords || [] : DATA.client.prompts);
 const CARET = '<svg class="caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
 const RANGES = [["latest", "Latest scrape"], ["30", "Last 30 days"], ["90", "Last 90 days"], ["all", "All time"]];
 const REGIONS = { 2840: "United States", 2356: "India", 2826: "United Kingdom", 2124: "Canada", 2036: "Australia", 2276: "Germany", 2250: "France", 2724: "Spain", 2372: "Ireland" };
@@ -191,10 +204,11 @@ function sortCategories(cats) {
 }
 
 // ---------- prompts / filters ----------
-const tags = () => DATA.client.prompt_tags || {};
+// Prompt tags (intent, offering, location, product, keyword) belong to prompts, not AIO keywords.
+const tags = () => (isAio() ? {} : DATA.client.prompt_tags || {});
 const intentOf = (p) => (tags()[p]?.intent || "").toLowerCase();
 const isBranded = (p) => ["branded", "comparison", "branded/comparison"].includes(intentOf(p));
-const hasIntentTags = () => DATA.client.prompts.some((p) => intentOf(p));
+const hasIntentTags = () => itemList().some((p) => intentOf(p));
 const isCommercial = (p) => (hasIntentTags() ? intentOf(p) === "commercial" : !isBranded(p));
 function offeringOf(prompt) {
 	const tagged = tags()[prompt]?.offering;
@@ -209,14 +223,14 @@ function offeringOf(prompt) {
 const NATIONAL = "National";
 const locationOf = (p) => tags()[p]?.location || "";
 const productOf = (p) => tags()[p]?.product || "";
-const hasLocationTags = () => DATA.client.prompts.some((p) => locationOf(p));
-const hasProductTags = () => DATA.client.prompts.some((p) => productOf(p));
+const hasLocationTags = () => itemList().some((p) => locationOf(p));
+const hasProductTags = () => itemList().some((p) => productOf(p));
 const hasLocation = (p) => !!locationOf(p) && locationOf(p) !== NATIONAL;
 // Search keywords behind each prompt (prompt_tags.keyword = primary, .keywords = all), from
 // the client's own keyword research. Several prompts can share a keyword.
 const keywordOf = (p) => tags()[p]?.keyword || "";
 const keywordsOf = (p) => (Array.isArray(tags()[p]?.keywords) && tags()[p].keywords.length ? tags()[p].keywords : keywordOf(p) ? [keywordOf(p)] : []);
-const hasKeywordTags = () => DATA.client.prompts.some((p) => keywordOf(p));
+const hasKeywordTags = () => itemList().some((p) => keywordOf(p));
 const locationPasses = (p) =>
 	S.location === "all" || (S.location === "__any" ? hasLocation(p) : S.location === "pick" ? S.locPick.includes(locationOf(p)) : locationOf(p) === S.location);
 const promptPasses = (p) =>
@@ -228,7 +242,8 @@ const promptPasses = (p) =>
 
 // ---------- periods ----------
 function periods() {
-	const all = DATA.batches.slice().sort((a, b) => new Date(a.started_at) - new Date(b.started_at));
+	// ChatGPT and Google AI Overview are scraped as separate batches; each has its own timeline.
+	const all = DATA.batches.filter((b) => (b.kind || "chat") === (isAio() ? "aio" : "chat")).sort((a, b) => new Date(a.started_at) - new Date(b.started_at));
 	const inWin = (b, from, to) => { const t = new Date(b.started_at).getTime(); return t >= from && t < to; };
 	if (S.range === "latest") {
 		const cur = all.slice(-1), prev = all.length > 1 ? all.slice(-2, -1) : [];
@@ -252,13 +267,15 @@ function periods() {
 // scraped without the OpenAI API) is hidden everywhere, and "All models" only appears
 // when there is more than one source to combine.
 const sourcesPresent = () => Object.keys(SOURCES).filter((k) => DATA.runs.some((r) => r.provider === k));
+const chatSources = () => sourcesPresent().filter((k) => k !== AIO);
+// "All models" combines the ChatGPT sources only; Google AI Overview is always its own view.
 const modelOptions = () => {
-	const present = sourcesPresent();
-	return present.length > 1 ? Object.keys(MODELS) : present;
+	const chat = chatSources();
+	return [...(chat.length > 1 ? ["all", ...chat] : chat), ...(sourcesPresent().includes(AIO) ? [AIO] : [])];
 };
 const runsOf = (batches, model = S.model) => {
 	const ids = new Set(batches.map((b) => b.id));
-	return DATA.runs.filter((r) => ids.has(r.batch_id) && (model === "all" || r.provider === model) && promptPasses(r.prompt));
+	return DATA.runs.filter((r) => ids.has(r.batch_id) && (model === "all" ? r.provider !== AIO : r.provider === model) && promptPasses(r.prompt));
 };
 
 // ---------- metrics ----------
@@ -274,7 +291,8 @@ function metricsOf(runs) {
 	const compCites = cites.filter((c) => COMP_DOMAINS.has(baseDomain(c.domain))).length;
 	let surfaced = 0, referred = 0;
 	for (const r of runs) {
-		const fan = FANOUT_BY_RUN.get(r.id) || [];
+		// AIO runs store Google's organic results, not a fan-out: they don't count here.
+		const fan = r.provider === AIO ? [] : FANOUT_BY_RUN.get(r.id) || [];
 		if (!fan.length) continue;
 		const rc = CITES_BY_RUN.get(r.id) || [];
 		const doms = new Set(rc.map((c) => baseDomain(c.domain)));
@@ -441,14 +459,14 @@ async function setWeekly(enabled) {
 }
 
 function filterBar(title, P) {
-	const offerings = [...new Set(DATA.client.prompts.map(offeringOf))];
-	const intents = [...new Set(DATA.client.prompts.map(intentOf).filter(Boolean))];
+	const offerings = [...new Set(itemList().map(offeringOf))];
+	const intents = [...new Set(itemList().map(intentOf).filter(Boolean))];
 	const locs = [...new Set(DATA.runs.map((r) => r.location_code).filter(Boolean))];
 	const region = locs.length ? locs.map((l) => REGIONS[l] || `Location ${l}`).join(", ") : REGIONS[DATA.client.location_code] || "Default";
-	const states = [...new Set(DATA.client.prompts.map(locationOf).filter((l) => l && l !== NATIONAL))].sort();
-	const products = [...new Set(DATA.client.prompts.map(productOf).filter(Boolean))].sort((a, b) => (a === "No specific product") - (b === "No specific product") || a.localeCompare(b));
+	const states = [...new Set(itemList().map(locationOf).filter((l) => l && l !== NATIONAL))].sort();
+	const products = [...new Set(itemList().map(productOf).filter(Boolean))].sort((a, b) => (a === "No specific product") - (b === "No specific product") || a.localeCompare(b));
 	const locLabel = S.location === "__any" ? "any location" : S.location === NATIONAL ? "no location" : S.location === "pick" ? (S.locPick.length > 2 ? `${S.locPick.length} locations` : S.locPick.join(" + ")) : S.location;
-	const keywords = [...new Set(DATA.client.prompts.map(keywordOf).filter(Boolean))].sort();
+	const keywords = [...new Set(itemList().map(keywordOf).filter(Boolean))].sort();
 	const filtered = S.intent !== "all" || S.offering !== "all" || S.location !== "all" || S.product !== "all" || S.keyword !== "all";
 	const filterText = [S.intent !== "all" ? S.intent : "", S.offering !== "all" ? S.offering : "", S.location !== "all" ? locLabel : "", S.product !== "all" ? S.product : "", S.keyword !== "all" ? `"${S.keyword}"` : ""].filter(Boolean).join(", ");
 	const extraIntents = intents.filter((i) => !["commercial", "branded", "comparison"].includes(i)).map((i) => [i, i[0].toUpperCase() + i.slice(1)]);
@@ -465,12 +483,13 @@ function filterBar(title, P) {
 		</div>
 		<div class="pickers">
 			<div class="dd"><button type="button" class="pickbtn" data-menu="model" aria-haspopup="true" title="Switch AI source">${icon('<path d="M12 3l1.9 5.8L20 10l-5 3.6L16.5 20 12 16.5 7.5 20 9 13.6 4 10l6.1-1.2z"/>')}${esc(MODELS[S.model])}${CARET}</button>
-				<div class="menu" id="menu-model"><label>AI source</label>${modelOptions().map((k) => [k, MODELS[k]]).map(([k, v]) => `<button class="opt opt2 ${S.model === k ? "on" : ""}" data-model="${k}" type="button"><span><b>${v}</b><small>${MODEL_HINTS[k]}</small></span>${S.model === k ? "✓" : ""}</button>`).join("")}</div></div>
+<div class="menu" id="menu-model"><label>AI source</label>${modelOptions().map((k) => [k, MODELS[k]]).map(([k, v]) => `<button class="opt opt2 ${S.model === k ? "on" : ""}" data-model="${k}" type="button"><span><b>${v}</b><small>${MODEL_HINTS[k]}</small></span>${S.model === k ? "✓" : ""}</button>`).join("")}
+					${sourcesPresent().includes(AIO) ? `<div class="note" style="padding:6px 10px 8px">${modelOptions().includes("all") ? "All models covers the ChatGPT sources only. " : ""}Google AI Overview is tracked per keyword, so it's reported on its own.</div>` : ""}</div></div>
 			<div class="dd"><button type="button" class="pickbtn" data-menu="region">${icon('<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>')}${esc(region)}</button>
-				<div class="menu" id="menu-region"><label>Region</label><div style="padding:4px 10px 8px">Live ChatGPT answers are scraped from <b>${esc(region)}</b>.${sourcesPresent().includes("openai-api") ? " OpenAI API answers have no location." : ""}</div></div></div>
+				<div class="menu" id="menu-region"><label>Region</label><div style="padding:4px 10px 8px">${isAio() ? `Google searches are run from <b>${esc(region)}</b>.` : `Live ChatGPT answers are scraped from <b>${esc(region)}</b>.${sourcesPresent().includes("openai-api") ? " OpenAI API answers have no location." : ""}`}</div></div></div>
 			<div class="dd"><button type="button" class="pickbtn ${filtered ? "active" : ""}" data-menu="filter" aria-haspopup="true">${icon('<path d="M4 6h16M7 12h10M10 18h4"/>')}Filter${filtered ? " •" : ""}${CARET}</button>
 				<div class="menu" id="menu-filter">
-					<label>Prompt intent</label>${[["all", "All prompts"], ["commercial", "Commercial"], ["branded", "Branded / comparison"], ...extraIntents]
+${isAio() ? "" : "<label>Prompt intent</label>"}${(isAio() ? [] : [["all", "All prompts"], ["commercial", "Commercial"], ["branded", "Branded / comparison"], ...extraIntents])
 						.map(([k, v]) => `<button class="opt ${S.intent === k ? "on" : ""}" data-intent="${esc(k)}" type="button">${esc(v)}</button>`).join("")}
 					<label>Offering</label>${[["all", "All offerings"], ...offerings.map((o) => [o, o])].map(([k, v]) => `<button class="opt ${S.offering === k ? "on" : ""}" data-offering="${esc(k)}" type="button">${esc(v)}</button>`).join("")}
 					${hasLocationTags() ? `<label>Location in prompt</label>${[["all", "All"], ["__any", "Any location"], [NATIONAL, "National"]]
@@ -508,7 +527,7 @@ function computeAlerts(cur, prev) {
 		const before = prev.filter((r) => compNamed(r, c.name)).length / prev.length;
 		if (now - before >= 0.25) out.push({ kind: "bad", title: `${c.name} gaining`, text: `Named in ${pct(now)}% of answers, up from ${pct(before)}%.` });
 	}
-	return out.length ? out : [{ kind: "info", title: "No major changes", text: "Every prompt held its result versus the previous period." }];
+	return out.length ? out : [{ kind: "info", title: "No major changes", text: `Every ${W().one} held its result versus the previous period.` }];
 }
 
 /** With one scrape the line is a single labelled point; say how it grows. */
@@ -608,9 +627,11 @@ function tabOverview(P, cur, prev) {
 	${winnersHtml(cur, prev)}
 	<section class="sec"><h2>Key metrics</h2><p class="lead">Headline figures for the selected period and filters</p>
 		<div class="grid">
-			${kpi("Visibility · commercial prompts", mc?.visibility ?? null, pmc?.visibility, hasIntentTags() ? `${mc?.n ?? 0} commercial answers` : "Prompts not tagged by intent yet")}
-			${kpi("Visibility · all prompts", m.visibility, pm?.visibility)}
-			${kpi("Share of voice · commercial", mc?.sov ?? null, pmc?.sov)}
+			${isAio()
+				? kpi("Keywords with an AI Overview", aioRate(cur), prev.length ? aioRate(prev) : null, `${cur.filter((r) => r.aio_shown).length} of ${cur.length} keyword checks`)
+				: kpi("Visibility · commercial prompts", mc?.visibility ?? null, pmc?.visibility, hasIntentTags() ? `${mc?.n ?? 0} commercial answers` : "Prompts not tagged by intent yet")}
+			${kpi(`Visibility · all ${W().many}`, m.visibility, pm?.visibility)}
+			${isAio() ? kpi("Share of voice", m.sov, pm?.sov) : kpi("Share of voice · commercial", mc?.sov ?? null, pmc?.sov)}
 			${kpi("Brand citation share", m.citationShare, pm?.citationShare, `${m.citations} citations`)}
 		</div>
 	</section>
@@ -618,7 +639,7 @@ function tabOverview(P, cur, prev) {
 		<div class="grid top">
 			<div class="card c7">${insight ? `<p class="headline">${esc(insight.headline)}</p>${insight.summary ? `<p class="summary">${esc(insight.summary)}</p>` : ""}` : ""}
 				${changesHtml(alerts)}</div>
-			<div class="card c5"><h3>Share of voice · all prompts <small>mentions vs every competitor named</small></h3>
+			<div class="card c5"><h3>Share of voice · all ${W().many} <small>mentions vs every competitor named</small></h3>
 				<table><tbody>${sovTop.map((r) => `<tr class="${r.me ? "me" : ""}"><td>${esc(r.name)}${!r.me && r.declared ? DECLARED_TAG : ""}</td><td class="num"><span class="minibar"><span style="width:${(r.mentions / totalMentions) * 100}%"></span></span>${pctTxt(r.mentions / totalMentions)}</td></tr>`).join("")}
 				${sovRest.length ? `<tr><td>${muted(`${sovRest.length} other competitors`)}</td><td class="num"><span class="minibar"><span style="width:${(sovRest.reduce((a, r) => a + r.mentions, 0) / totalMentions) * 100}%"></span></span>${pctTxt(sovRest.reduce((a, r) => a + r.mentions, 0) / totalMentions)}</td></tr>` : ""}</tbody></table></div>
 		</div>
@@ -631,11 +652,52 @@ function changeTags(now, before) {
 	const t = [];
 	if (now.brand_mentioned !== before.brand_mentioned) t.push(now.brand_mentioned ? ["good", "Now named"] : ["bad", "No longer named"]);
 	if (now.brand_cited !== before.brand_cited) t.push(now.brand_cited ? ["good", "Now cited"] : ["bad", "No longer cited"]);
+	if (now.aio_shown != null && before.aio_shown != null && now.aio_shown !== before.aio_shown) t.push(["", now.aio_shown ? "AI Overview appeared" : "AI Overview gone"]);
 	return t.length ? t.map(([k, l]) => `<span class="chg ${k}">${l}</span>`).join("") : muted("No change");
 }
 
+const aioRate = (rs) => (rs.length ? rs.filter((r) => r.aio_shown).length / rs.length : null);
+/**
+ * Google AI Overview, one row per keyword: whether the search triggers an AI Overview, whether
+ * you're named or cited in it, your place when it lists options, and your Google organic rank.
+ */
+function tabKeywords(P, cur, prev) {
+	const order = new Map(itemList().map((q, i) => [q, i]));
+	const kws = [...new Set(cur.map((r) => r.prompt))].sort((a, b) => (order.get(a) ?? 999) - (order.get(b) ?? 999));
+	const curBy = latestBy(cur), prevBy = latestBy(prev);
+	const at = (q) => curBy.get(`${q}|${AIO}`), was = (q) => prevBy.get(`${q}|${AIO}`);
+	const shown = kws.filter((q) => at(q)?.aio_shown).length;
+	const named = kws.filter((q) => at(q)?.brand_mentioned).length;
+	const top10 = kws.filter((q) => at(q)?.organic_rank != null).length;
+	const trig = (r) => (r?.aio_shown == null ? muted("-") : `<span class="flag ${r.aio_shown ? "on" : "off"}">${r.aio_shown ? `${TICK}Yes` : "No"}</span>`);
+	const listCell = (r) => {
+		if (!r?.aio_shown) return muted("-");
+		const sn = SENT_BY_RUN.get(r.id), rk = rankText(sn, sn?.brands.find((x) => x.is_client));
+		return `<span class="rankchip ${rk.cls}">${esc(rk.t)}</span>`;
+	};
+	const orgCell = (r, p) => {
+		if (!r) return muted("-");
+		const v = r.organic_rank, o = p?.organic_rank;
+		if (v == null) return muted("Not in top 10");
+		const d = o != null && o !== v ? ` <span class="delta ${v < o ? "up" : "down"}">${v < o ? "▲" : "▼"}${Math.abs(v - o)}</span>` : "";
+		return `#${v}${d}`;
+	};
+	return `<section class="sec"><h2>Keywords</h2><p class="lead">${kws.length} keywords: <b>${shown}</b> trigger an AI Overview, you're named in ${named}${top10 ? ` and you rank in Google's top 10 for ${top10}` : ""}. Click a row to read the AI Overview.</p>
+	<div class="card"><div class="scroll"><table>
+		<thead><tr><th class="num">#</th><th>Keyword</th><th title="Whether Google showed an AI Overview for this search">Triggers AI Overview</th><th>You in the AI Overview</th><th title="Your position when the AI Overview lists options">Position in AI Overview</th><th class="num" title="Your best position in Google's normal results (top 10)">Google organic rank</th>${prev.length ? "<th>Change</th>" : ""}<th>Competitors named</th></tr></thead><tbody>
+		${kws.map((q) => {
+			const r = at(q), p = was(q);
+			return `<tr class="click prompt" tabindex="0" data-prompt="${esc(q)}"><td class="num">${(order.get(q) ?? 0) + 1}</td><td>${esc(q)}</td><td>${trig(r)}</td>
+				<td>${r?.aio_shown ? pill(r) : muted("No AI Overview")}</td><td>${listCell(r)}</td><td class="num">${orgCell(r, p)}</td>
+				${prev.length ? `<td>${changeTags(r, p)}</td>` : ""}<td>${muted(esc((r?.competitors_mentioned || []).join(", ") || "-"))}</td></tr>`;
+		}).join("") || `<tr><td colspan="8">${muted("No keywords in this view.")}</td></tr>`}
+	</tbody></table></div>
+	<div class="note">Searched on Google (desktop) from ${esc(REGIONS[DATA.client.location_code] || "your region")}. Google doesn't show an AI Overview for every search, and that can change week to week. A keyword without one counts as not named and not cited.</div></div></section>`;
+}
+
 function tabPrompts(P, cur, prev) {
-	const order = new Map(DATA.client.prompts.map((q, i) => [q, i]));
+	if (isAio()) return tabKeywords(P, cur, prev);
+	const order = new Map(itemList().map((q, i) => [q, i]));
 	let prompts = [...new Set(cur.map((r) => r.prompt))].sort((a, b) => (order.get(a) ?? 999) - (order.get(b) ?? 999));
 	// With keywords, prompts that share one sit together (groups in the order their first prompt appears).
 	const withKw = hasKeywordTags();
@@ -658,7 +720,7 @@ function tabPrompts(P, cur, prev) {
 	const changed = prev.length ? prompts.filter((q) => engines.some((e) => { const n = curBy.get(`${q}|${e}`), o = prevBy.get(`${q}|${e}`); return n && o && (n.brand_mentioned !== o.brand_mentioned || n.brand_cited !== o.brand_cited); })).length : 0;
 	return `<section class="sec"><h2>Prompts</h2><p class="lead">${prompts.length} prompts${withKw ? ` across ${[...perKw.keys()].filter((k) => k !== "~").length} keywords` : ""}${oneOffering ? ` for ${esc(oneOffering)}` : ""}${prev.length ? `, ${changed} changed since the previous scrape` : ""}. Click a row to read the full answer.</p>
 	<div class="card"><div class="scroll"><table>
-		<thead><tr><th class="num">#</th><th>Prompt</th>${withKw ? '<th title="Primary search keyword this prompt represents">Keyword</th>' : ""}${oneOffering ? "" : "<th>Offering</th>"}${engines.map((e) => `<th>${esc(SOURCES[e])}</th>${prev.length ? `<th data-label="Change ${esc(SOURCES[e])}">Change</th>` : ""}`).join("")}<th>Competitors named</th></tr></thead><tbody>
+		<thead><tr><th class="num">#</th><th>${W().One}</th>${withKw ? '<th title="Primary search keyword this prompt represents">Keyword</th>' : ""}${oneOffering ? "" : "<th>Offering</th>"}${engines.map((e) => `<th>${esc(SOURCES[e])}</th>${prev.length ? `<th data-label="Change ${esc(SOURCES[e])}">Change</th>` : ""}`).join("")}<th>Competitors named</th></tr></thead><tbody>
 		${prompts.map((q) => {
 			const comps = [...new Set(cur.filter((r) => r.prompt === q).flatMap((r) => r.competitors_mentioned))];
 			const intent = intentOf(q);
@@ -667,7 +729,7 @@ function tabPrompts(P, cur, prev) {
 			return `<tr class="click prompt" tabindex="0" data-prompt="${esc(q)}"><td class="num">${(order.get(q) ?? 0) + 1}</td><td>${esc(q)}${intent ? ` <span class="tag">${esc(intent)}</span>` : ""}${loc ? ` <span class="tag" title="Location in the prompt">${esc(loc)}</span>` : ""}${prod ? ` <span class="tag" title="Product in the prompt">${esc(prod)}</span>` : ""}</td>${withKw ? kwCell(q) : ""}${oneOffering ? "" : `<td>${muted(esc(offeringOf(q)))}</td>`}
 				${engines.map((e) => `<td>${pill(curBy.get(`${q}|${e}`))}</td>${prev.length ? `<td>${changeTags(curBy.get(`${q}|${e}`), prevBy.get(`${q}|${e}`))}</td>` : ""}`).join("")}
 				<td>${muted(esc(comps.length > 4 ? `${comps.slice(0, 4).join(", ")} +${comps.length - 4} more` : comps.join(", ") || "-"))}</td></tr>`;
-		}).join("") || `<tr><td colspan="9">${muted("No prompts match these filters.")}</td></tr>`}
+		}).join("") || `<tr><td colspan="9">${muted(`No ${W().many} match these filters.`)}</td></tr>`}
 	</tbody></table></div></div></section>`;
 }
 
@@ -692,13 +754,13 @@ function tabVisibility(P, cur, prev) {
 	const keywordRows = hasKeywordTags() ? breakdown(keywordOf) : [];
 	const groupTable = (h, lead, col, list, extra = "") => `<section class="sec"><h2>${h}</h2><p class="lead">${lead}</p>
 		<div class="card"><div class="scroll"><table>
-			<thead><tr><th>${col}</th><th class="num">Prompts</th><th class="num">Visibility</th><th class="num">Cited rate</th><th class="num">Citation share</th><th class="num">SOV</th><th>Top competitor</th></tr></thead><tbody>
+			<thead><tr><th>${col}</th><th class="num">${W().Many}</th><th class="num">Visibility</th><th class="num">Cited rate</th><th class="num">Citation share</th><th class="num">SOV</th><th>Top competitor</th></tr></thead><tbody>
 			${extra}${list.map((o) => `<tr><td>${esc(o.name)}${o.prompts < 3 ? '<span class="tag dir" title="Fewer than 3 prompts">Directional</span>' : ""}</td><td class="num">${o.prompts}</td><td class="num">${pctTxt(o.m.visibility)}</td><td class="num">${pctTxt(o.m.citedRate)}</td><td class="num">${pctTxt(o.m.citationShare)}</td><td class="num">${pctTxt(o.m.sov)}</td><td>${esc(o.top)}</td></tr>`).join("") || `<tr><td colspan="7">${muted("Nothing to show for these filters.")}</td></tr>`}
 		</tbody></table></div></div></section>`;
 	const summaryRows = locSummary.map((o) => `<tr class="me"><td><b>${esc(o.name)}</b></td><td class="num">${o.prompts}</td><td class="num">${pctTxt(o.m.visibility)}</td><td class="num">${pctTxt(o.m.citedRate)}</td><td class="num">${pctTxt(o.m.citationShare)}</td><td class="num">${pctTxt(o.m.sov)}</td><td>${esc(o.top)}</td></tr>`).join("");
 	const br = metricsOf(cur.filter((r) => isBranded(r.prompt)));
 	return `
-	<section class="sec"><h2>Scorecard by source</h2><p class="lead">${sourcesPresent().length > 1 ? "Every metric for Live ChatGPT, the OpenAI API and both combined" : `Every metric for ${esc(sourcesPresent().map((k) => SOURCES[k]).join(", ") || "this source")}`} (commercial prompts in brackets)</p>
+	<section class="sec"><h2>Scorecard by source</h2><p class="lead">${isAio() ? "Every metric for Google AI Overview, across your keywords" : `${chatSources().length > 1 ? "Every metric for Live ChatGPT, the OpenAI API and both combined" : `Every metric for ${esc(chatSources().map((k) => SOURCES[k]).join(", ") || "this source")}`} (commercial prompts in brackets)`}</p>
 		<div class="card"><div class="scroll"><table>
 			<thead><tr><th>Source</th><th class="num">Answers</th><th class="num">Visibility</th><th class="num">Cited rate</th><th class="num">Citation share</th><th class="num">Share of voice</th><th class="num">Citation SOV</th><th class="num">Fan-out referral</th></tr></thead><tbody>
 			${scoreRows.map(({ label, e, m, mc }) => `<tr class="${e === S.model ? "me" : ""}"><td>${esc(label)}</td><td class="num">${m.n}</td>
@@ -710,9 +772,9 @@ function tabVisibility(P, cur, prev) {
 	<section class="sec"><h2>Visibility over time</h2><p class="lead">Visibility, cited rate and citation share per scrape</p>
 		<div class="card"><div class="chartbox"><canvas id="ch-vis2" role="img" aria-label="Visibility metrics over time"></canvas></div>${trendNote(P)}</div></section>
 	${winnersHtml(cur, prev, { full: true })}
-	<section class="sec"><h2>Offering performance</h2><p class="lead">Non-branded prompts per offering, strongest to weakest</p>
+	<section class="sec"><h2>Offering performance</h2><p class="lead">${isAio() ? "Keywords per offering" : "Non-branded prompts per offering"}, strongest to weakest</p>
 		<div class="card"><div class="scroll"><table>
-			<thead><tr><th>Offering</th><th class="num">Prompts</th><th class="num">Visibility</th><th class="num">Cited rate</th><th class="num">Citation share</th><th class="num">SOV</th><th>Top competitor</th></tr></thead><tbody>
+			<thead><tr><th>Offering</th><th class="num">${W().Many}</th><th class="num">Visibility</th><th class="num">Cited rate</th><th class="num">Citation share</th><th class="num">SOV</th><th>Top competitor</th></tr></thead><tbody>
 			${offerings.map((o) => `<tr><td>${esc(o.name)}${o.prompts < 3 ? '<span class="tag dir" title="Fewer than 3 prompts">Directional</span>' : ""}</td><td class="num">${o.prompts}</td><td class="num">${pctTxt(o.m.visibility)}</td><td class="num">${pctTxt(o.m.citedRate)}</td><td class="num">${pctTxt(o.m.citationShare)}</td><td class="num">${pctTxt(o.m.sov)}</td><td>${esc(o.top)}</td></tr>`).join("") || `<tr><td colspan="7">${muted("No offerings yet.")}</td></tr>`}
 		</tbody></table></div></div></section>
 	${hasLocationTags() ? groupTable("Visibility by location", "Prompts that name a location vs national ones, then each location, strongest to weakest", "Location", locations, summaryRows) : ""}
@@ -825,7 +887,7 @@ const sourceLinks = (urls) => urls.length
 	: muted("No source cited next to this claim");
 
 function tabSentiment(P, curAll, prevAll) {
-	const order = new Map(DATA.client.prompts.map((q, i) => [q, i]));
+	const order = new Map(itemList().map((q, i) => [q, i]));
 	const promptList = [...new Set(curAll.map((r) => r.prompt))].sort((a, b) => (order.get(a) ?? 999) - (order.get(b) ?? 999));
 	if (S.sentPrompt && !promptList.includes(S.sentPrompt)) S.sentPrompt = null;
 	const onPrompt = (r) => !S.sentPrompt || r.prompt === S.sentPrompt;
@@ -834,7 +896,7 @@ function tabSentiment(P, curAll, prevAll) {
 	const m = sentMetrics(cur, me), pm = prev.length ? sentMetrics(prev, me) : null;
 	const hasPrev = pm && pm.scored > 0;
 	const controls = `<div class="sent-controls">
-		<label class="selwrap"><span>Prompt</span><select id="sent-prompt"><option value="">All ${promptList.length} prompts in view</option>${promptList.map((q) => `<option value="${esc(q)}" ${S.sentPrompt === q ? "selected" : ""}>${(order.get(q) ?? 0) + 1}. ${esc(q.length > 90 ? `${q.slice(0, 90)}…` : q)}</option>`).join("")}</select></label>
+<label class="selwrap"><span>${W().One}</span><select id="sent-prompt"><option value="">All ${promptList.length} ${W().many} in view</option>${promptList.map((q) => `<option value="${esc(q)}" ${S.sentPrompt === q ? "selected" : ""}>${(order.get(q) ?? 0) + 1}. ${esc(q.length > 90 ? `${q.slice(0, 90)}…` : q)}</option>`).join("")}</select></label>
 		<div class="ranges" role="group" aria-label="Sources">${[["all", "All sources"], ["ugc", "UGC only"]].map(([k, v]) => `<button type="button" data-ugc="${k}" class="${(S.sentUgc || "all") === k ? "on" : ""}">${v}</button>`).join("")}</div></div>`;
 	if (!m.scored) {
 		return `<section class="sec"><h2>Sentiment</h2><p class="lead">How AI answers describe you and where you rank in their lists</p>${controls}
@@ -929,8 +991,8 @@ function tabSentiment(P, curAll, prevAll) {
 			<td>${[...lbl.keys()].slice(0, 2).map((l) => `<span class="lbl">${esc(l)}</span>`).join("") || muted("-")}</td></tr>`;
 	}).join("");
 	const promptTable = `<div class="card"><div class="scroll"><table>
-		<thead><tr><th class="num">#</th><th>Prompt</th>${engines.map((e) => `<th data-label="${esc(SOURCES[e])}">${esc(SOURCES[e])}</th>${prev.length ? `<th data-label="Change ${esc(SOURCES[e])}">Change</th>` : ""}`).join("")}<th>Described as</th></tr></thead>
-		<tbody>${promptRows || `<tr><td colspan="8">${muted("No prompts match these filters.")}</td></tr>`}</tbody></table></div>
+		<thead><tr><th class="num">#</th><th>${W().One}</th>${engines.map((e) => `<th data-label="${esc(SOURCES[e])}">${esc(SOURCES[e])}</th>${prev.length ? `<th data-label="Change ${esc(SOURCES[e])}">Change</th>` : ""}`).join("")}<th>Described as</th></tr></thead>
+		<tbody>${promptRows || `<tr><td colspan="8">${muted(`No ${W().many} match these filters.`)}</td></tr>`}</tbody></table></div>
 		<div class="note">${toneIcon("positive")} positive ${toneIcon("neutral")} neutral ${toneIcon("negative")} negative tone toward you. "#2 of 6" is your position in the answer's ranked list. Click a row for the quotes, sources and full list.</div></div>`;
 
 	return `<section class="sec"><h2>Sentiment</h2><p class="lead">How AI answers describe you, and where you rank when they list options${S.sentPrompt ? " · one prompt" : ""}</p>${controls}${tiles}</section>
@@ -940,18 +1002,18 @@ function tabSentiment(P, curAll, prevAll) {
 		<section class="sec"><h2>Positioning</h2><p class="lead">The labels, aspects and words the answers attach to you</p>
 			<div class="grid top">${labelCard}${aspectCard}${phraseCard}</div></section>
 		<section class="sec"><h2>Evidence</h2><p class="lead">The sentences behind the sentiment, and the pages cited next to them${ugcOnly ? " · UGC only" : ""}</p>${evidence}</section>
-		<section class="sec"><h2>By prompt</h2><p class="lead">Your tone and list position in each answer${prev.length ? ", with what changed since the previous scrape" : ""}</p>${promptTable}</section>`;
+<section class="sec"><h2>By ${W().one}</h2><p class="lead">Your tone and list position in each answer${prev.length ? ", with what changed since the previous scrape" : ""}</p>${promptTable}</section>`;
 }
 
 /** Sentiment detail for one prompt: per source, the ranked list, each brand's tone, labels, quotes. */
 function openSentiment(prompt, runs) {
-	const matches = runs.filter((r) => r.prompt === prompt);
+	const matches = newestFirst(runs.filter((r) => r.prompt === prompt));
 	document.getElementById("d-title").textContent = prompt;
 	const body = document.getElementById("d-body");
 	body.innerHTML = matches.map((r) => {
 		const s = SENT_BY_RUN.get(r.id);
 		const when = (DATA.batches.find((b) => b.id === r.batch_id) || {}).started_at;
-		const head = `<h4>${esc(SOURCES[r.provider] || r.provider)} ${muted(when ? `· ${fmtDate(when)}` : "")}</h4>`;
+		const head = `<h4>${esc(SOURCES[r.provider] || r.provider)} ${muted(when ? `· ${fmtDate(when)}` : "")}${latestTag(r, matches)}</h4>`;
 		if (!s) return `${head}<p>${muted("Not analysed yet.")}</p><hr>`;
 		const compNames = new Set(DATA.client.competitors.map((c) => c.name));
 		const list = s.is_list ? `<div class="sd-list"><b>Ranked list in this answer</b><ol>${s.list_entries.map((e, i) => {
@@ -1176,7 +1238,10 @@ function tabInsights(P) {
 let OUTREACH = null; // null = not loaded, {hidden, sites} or {error}
 // The team turns the tab on per client on /admin; hidden until client_outreach says otherwise.
 const outreachOn = () => !!OUTREACH && !OUTREACH.error && OUTREACH.hidden === false;
-const visibleTabs = () => TABS.filter(([id]) => id !== "outreach" || outreachOn());
+// Fan-out is hidden for Google AI Overview (Google doesn't expose its searches); Prompts reads Keywords there.
+const visibleTabs = () => TABS
+	.filter(([id]) => (id !== "outreach" || outreachOn()) && !(id === "fanout" && isAio()))
+	.map((t) => (t[0] === "prompts" ? [t[0], W().Many, t[2]] : t));
 const O_STATUS = { planned: "Planned", sent: "Outreach sent", in_touch: "In touch", published: "Published" };
 async function loadOutreach(force = false) {
 	if (OUTREACH && !force) return;
@@ -1262,10 +1327,13 @@ const DEFINITIONS = [
 	["List rank", "Your position when an answer ranks options, e.g. #2 of 6. Averages use only lists you're in."],
 	["Keyword", "The search keyword a prompt represents. Several prompts can track one keyword; hover \"+N more\" for its related keywords."],
 	["Directional", "Fewer than 3 prompts: a signal, not a verdict."],
+	["Google AI Overview", "The AI summary Google shows above its search results, checked per keyword from your country. Reported on its own, never inside All models."],
+	["Triggers AI Overview", "Whether Google showed an AI Overview for the keyword at that check. A keyword without one counts as not named and not cited."],
+	["Google organic rank", "Your best position in Google's normal results (top 10) for the keyword, from the same search."],
 ];
 const foot = () => `<section class="foot"><h3>How these numbers work</h3>
 	<dl class="defs">${DEFINITIONS.map(([t, d]) => `<div><dt>${t}</dt><dd>${d}</dd></div>`).join("")}</dl>
-	<p class="caveat">Each prompt runs once per AI source per scrape. Answers vary run to run, so read trends across several weeks.</p></section>`;
+<p class="caveat">${isAio() ? "Each keyword is searched once per scrape." : "Each prompt runs once per AI source per scrape."} Answers vary run to run, so read trends across several weeks.</p></section>`;
 
 // ---------- sortable tables ----------
 // Every data table gets click-to-sort headers. Sorting moves the existing rows
@@ -1387,28 +1455,30 @@ function exportTab(cur) {
 		const rows = cur.flatMap((r) => ((fan ? FANOUT_BY_RUN : CITES_BY_RUN).get(r.id) || []).map((c) => ({ r, c })))
 			.filter(({ c }) => c.domain && (fan || !S.category || categoryOf(c.domain) === S.category));
 		return downloadCsv(csvName(fan ? "fan-out results" : S.category ? `citations ${S.category}` : "citations"),
-			["Date", "Engine", "Prompt", "Position", "Domain", "Category", "Site type", "Competitor", "Title", "URL"],
-			rows.map(({ r, c }) => [batchDay(r.batch_id), engineName(r.provider), r.prompt, c.position, baseDomain(c.domain), categoryOf(c.domain), siteTypeOf(c.domain), COMP_DOMAINS.get(baseDomain(c.domain)) || "", c.title || "", c.url || ""]));
+			["Date", "Engine", W().One, "Position", ...(isAio() ? ["Where"] : []), "Domain", "Category", "Site type", "Competitor", "Title", "URL"],
+			rows.map(({ r, c }) => [batchDay(r.batch_id), engineName(r.provider), r.prompt, c.position, ...(isAio() ? [c.kind === "inline" ? "In the answer" : c.kind === "reference" ? "Source card" : ""] : []), baseDomain(c.domain), categoryOf(c.domain), siteTypeOf(c.domain), COMP_DOMAINS.get(baseDomain(c.domain)) || "", c.title || "", c.url || ""]));
 	}
 	// Every other tab: one row per answer, with visibility, competitors and sentiment.
 	return downloadCsv(csvName(`${TABS.find(([id]) => id === S.tab)?.[1] || "answers"} answers`),
-		["Date", "Engine", "Prompt", "Brand named", "Brand cited", "Tone", "List position", "Competitors named", "Competitors cited", "Citations", "Searches ChatGPT ran"],
+		["Date", "Engine", W().One, ...(isAio() ? ["Triggers AI Overview"] : []), "Brand named", "Brand cited", "Tone", "List position", "Competitors named", "Competitors cited", "Citations", ...(isAio() ? ["Google organic rank"] : ["Searches ChatGPT ran"])],
 		cur.map((r) => {
 			const sn = SENT_BY_RUN.get(r.id);
 			const b = sn?.brands?.find((x) => x.is_client);
 			const pos = listPos(r, () => false, true);
-			return [batchDay(r.batch_id), engineName(r.provider), r.prompt, r.brand_mentioned ? "Yes" : "No", r.brand_cited ? "Yes" : "No", b?.tone || "",
+			return [batchDay(r.batch_id), engineName(r.provider), r.prompt, ...(isAio() ? [r.aio_shown ? "Yes" : "No"] : []), r.brand_mentioned ? "Yes" : "No", r.brand_cited ? "Yes" : "No", b?.tone || "",
 				pos == null ? "" : `#${pos}${sn?.list_entries?.length ? ` of ${sn.list_entries.length}` : ""}`,
-				r.competitors_mentioned.join("; "), r.competitors_cited.join("; "), (CITES_BY_RUN.get(r.id) || []).length, (r.web_queries || []).join(" | ")];
+				r.competitors_mentioned.join("; "), r.competitors_cited.join("; "), (CITES_BY_RUN.get(r.id) || []).length,
+				...(isAio() ? [r.organic_rank ?? "Not in top 10"] : [(r.web_queries || []).join(" | ")])];
 		}));
 }
 
 // ---------- render ----------
 function renderApp() {
 	for (const k of Object.keys(charts)) { charts[k].destroy(); delete charts[k]; }
+	if (isAio() && S.tab === "fanout") S.tab = "overview";
 	const P = periods();
 	const cur = runsOf(P.cur), prev = runsOf(P.prev);
-	const title = TABS.find(([id]) => id === S.tab)?.[1] || "Overview";
+	const title = visibleTabs().find(([id]) => id === S.tab)?.[1] || "Overview";
 	let body;
 	if (S.tab === "outreach") body = tabOutreach();
 	else if (!cur.length) body = `<div class="card empty">No answers match this period and filters. Try "All time" or another model.</div>`;
@@ -1454,7 +1524,13 @@ function bind(P) {
 		if (!open) menu.classList.add("open");
 	}));
 	$(".menu").forEach((m) => m.addEventListener("click", (e) => e.stopPropagation()));
-	$("[data-model]").forEach((b) => b.addEventListener("click", () => { S.model = b.dataset.model; renderApp(); }));
+	$("[data-model]").forEach((b) => b.addEventListener("click", () => {
+		const wasAio = isAio();
+		S.model = b.dataset.model;
+		// Prompt filters don't apply to keywords (and back): start the other view unfiltered.
+		if (wasAio !== isAio()) Object.assign(S, { intent: "all", offering: "all", location: "all", locPick: [], product: "all", keyword: "all", sentPrompt: null });
+		renderApp();
+	}));
 	$("[data-oview]").forEach((b) => b.addEventListener("click", () => { S.oview = b.dataset.oview; renderApp(); }));
 	$("[data-oview-all]").forEach((a) => a.addEventListener("click", (e) => { e.preventDefault(); S.oview = "all"; renderApp(); document.getElementById("o-search")?.focus(); }));
 	document.getElementById("o-search")?.addEventListener("input", (e) => {
@@ -1641,6 +1717,14 @@ function drawCharts(P, cur, prev) {
 }
 
 // ---------- answer detail ----------
+/** Answers newest scrape first (the tables' Named / Cited come from the newest one), then by source. */
+function newestFirst(runs) {
+	const when = new Map(DATA.batches.map((b) => [b.id, new Date(b.started_at).getTime()]));
+	const t = (r) => when.get(r.batch_id) ?? new Date(r.created_at).getTime();
+	return runs.slice().sort((a, b) => t(b) - t(a) || Object.keys(SOURCES).indexOf(a.provider) - Object.keys(SOURCES).indexOf(b.provider));
+}
+/** "Latest" on the answers from the newest scrape shown, when older ones follow. */
+const latestTag = (r, list) => (list.length > 1 && list.some((x) => x.batch_id !== list[0].batch_id) && r.batch_id === list[0].batch_id ? ' <span class="tag me">Latest</span>' : "");
 function answerHtml(text) {
 	if (!text) return "(no text)";
 	const cleaned = String(text)
@@ -1654,7 +1738,7 @@ function answerHtml(text) {
 	return esc(cleaned).replace(/^#{1,6}\s*(.+)$/gm, "<b>$1</b>").replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>");
 }
 async function openPrompt(prompt, runs) {
-	const matches = runs.filter((r) => r.prompt === prompt);
+	const matches = newestFirst(runs.filter((r) => r.prompt === prompt));
 	document.getElementById("d-title").textContent = prompt;
 	const body = document.getElementById("d-body");
 	body.innerHTML = "Loading…";
@@ -1665,10 +1749,11 @@ async function openPrompt(prompt, runs) {
 			const d = await rpc("client_run_detail", { p_session: SESSION, p_run_id: r.id });
 			const cites = (CITES_BY_RUN.get(r.id) || []).slice().sort((a, b) => a.position - b.position);
 			const when = (DATA.batches.find((b) => b.id === r.batch_id) || {}).started_at;
-			return `<h4>${esc(SOURCES[r.provider] || r.provider)} ${muted(`${esc(r.model_version || "")}${when ? ` · ${fmtDate(when)}` : ""}`)} ${pill(r)}</h4>
-				<pre>${answerHtml(d?.text_content)}</pre>
+			return `<h4>${esc(SOURCES[r.provider] || r.provider)} ${muted(`${esc(r.model_version || "")}${when ? ` · ${fmtDate(when)}` : ""}`)}${latestTag(r, matches)} ${pill(r)}</h4>
+				${r.provider === AIO && !r.aio_shown ? `<p>${muted("Google showed no AI Overview for this keyword in this scrape.")}</p>` : `<pre>${answerHtml(d?.text_content)}</pre>`}
+				${r.provider === AIO ? `<p>Your Google organic rank: <b>${r.organic_rank ? `#${r.organic_rank}` : "not in the top 10"}</b>${r.organic_url ? ` ${muted(esc(r.organic_url))}` : ""}</p>` : ""}
 				<h4>Sources (${cites.length})</h4>
-				<ol>${cites.map((c) => `<li><a href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">${esc(c.title || c.domain)}</a> ${muted(`${esc(c.domain)} · ${esc(categoryOf(c.domain))}`)}</li>`).join("") || `<li>${muted("None")}</li>`}</ol>
+				<ol>${cites.map((c) => `<li><a href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">${esc(c.title || c.domain)}</a> ${muted(`${esc(c.domain)} · ${esc(categoryOf(c.domain))}`)}${c.kind ? ` <span class="tag">${c.kind === "inline" ? "In the answer" : "Source card"}</span>` : ""}</li>`).join("") || `<li>${muted("None")}</li>`}</ol>
 				${d?.web_queries?.length ? `<h4>Searches it ran</h4><ul>${d.web_queries.map((q) => `<li>${esc(q)}</li>`).join("")}</ul>` : ""}<hr>`;
 		}));
 		body.innerHTML = parts.join("");
