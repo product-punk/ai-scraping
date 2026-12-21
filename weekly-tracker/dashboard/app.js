@@ -317,11 +317,51 @@ const isDeclared = (c) => c.declared !== false;
 const hasFound = () => DATA.client.competitors.some((c) => !isDeclared(c));
 const DECLARED_TAG = '<span class="tag decl" title="On the competitor list the client gave us">Client-declared</span>';
 const reEsc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const normName = (x) => String(x || "").toLowerCase().replace(/[‘’ʼ`]/g, "'");
-/** Same word-bounded rule as the scraper's namedIn(). */
-const nameMatcher = (names) => {
-	const res = names.map((n) => normName(n).trim()).filter(Boolean).map((n) => new RegExp(`(^|[^a-z0-9])${reEsc(n)}($|[^a-z0-9])`));
-	return (text) => { const t = normName(text); return res.some((re) => re.test(t)); };
+// Same rules as the scraper's namedIn() in scripts/lib.ts: keep the two in step.
+const DESCRIPTOR = /[\s,]+(?:solicitors?|law\s+firm|legal|insurance(?:\s+agency)?|academy|inc|ltd|llc|llp|plc|limited|corp|corporation|company|group|(?:&|and)\s+(?:co|company|associates|partners|sons))\.?$/i;
+function nameForms(name) {
+	const out = [{ text: name.trim(), short: false }];
+	let cur = name.trim();
+	for (let m = cur.match(DESCRIPTOR); m; m = cur.match(DESCRIPTOR)) {
+		cur = cur.slice(0, m.index).trim();
+		if (cur.split(/[\s,]+/).filter((w) => /[A-Za-z0-9]/.test(w)).length < 2) break;
+		out.push({ text: cur, short: true });
+	}
+	return out;
+}
+function formRegex(name) {
+	const words = name.replace(/[‘’ʼ`]/g, "'").split(/[\s.\-_/,]+/).filter(Boolean);
+	const body = words
+		.map((w) => (w === "&" || /^and$/i.test(w) ? "(?:&|and)" : w.split(/(?<=[a-z])(?=[A-Z])/).map(reEsc).join("-?")))
+		.join("[\\s.\\-_/,]*");
+	return new RegExp(`(?<![a-z0-9])${body}(?![a-z0-9])${words.length > 1 ? "(?!\\.[a-z]{2,})" : ""}`, "gi");
+}
+function oneEdit(a, b) {
+	if (Math.abs(a.length - b.length) > 1) return false;
+	let i = 0;
+	while (i < a.length && i < b.length && a[i] === b[i]) i++;
+	if (i === a.length && i === b.length) return true;
+	const tail = (x, y) => a.slice(x) === b.slice(y);
+	return tail(i + 1, i + 1) || tail(i + 1, i) || tail(i, i + 1) || (a[i] === b[i + 1] && a[i + 1] === b[i] && tail(i + 2, i + 2));
+}
+function nameSpans(text, names) {
+	const out = [];
+	for (const n of names) for (const f of nameForms(String(n || ""))) {
+		if (!f.text) continue;
+		for (const m of text.matchAll(formRegex(f.text))) if (!f.short || /^[A-Z0-9]/.test(m[0])) out.push([m.index, m.index + m[0].length]);
+		const target = f.text.toLowerCase();
+		if (target.length < 10 || !/^[a-z0-9]+$/.test(target)) continue;
+		for (const m of text.matchAll(/[A-Za-z0-9]+/g)) { const w = m[0].toLowerCase(); if (w !== target && oneEdit(w, target)) out.push([m.index, m.index + w.length]); }
+	}
+	return out;
+}
+/** `others`: the other tracked brands, whose longer names win ("Clara Byrne & Co" isn't "Byrne & Co"). */
+const nameMatcher = (names, others = []) => (raw) => {
+	const text = String(raw || "").replace(/[‘’ʼ`]/g, "'").replace(/&amp;/g, "&");
+	const mine = nameSpans(text, names);
+	if (!mine.length) return false;
+	const theirs = others.flatMap((o) => nameSpans(text, o));
+	return mine.some(([s, e]) => !theirs.some(([ts, te]) => ts < e && te > s && (ts < s || (ts === s && te > e))));
 };
 /**
  * The brand's position in an answer's ranked list: a number, null when the answer is a
@@ -340,7 +380,8 @@ function brandStats(runs, { me, name, aliases = [] }) {
 	if (!n) return null;
 	const named = runs.filter((r) => (me ? r.brand_mentioned : r.competitors_mentioned.includes(name))).length;
 	const cited = runs.filter((r) => (me ? r.brand_cited : r.competitors_cited.includes(name))).length;
-	const match = nameMatcher([name, ...aliases]);
+	const everyone = [[DATA.client.name, ...(DATA.client.aliases || [])], ...DATA.client.competitors.map((c) => [c.name, ...(c.aliases || [])])];
+	const match = nameMatcher([name, ...aliases], everyone.filter((ns) => ns[0] !== name));
 	const pos = runs.map((r) => listPos(r, match, me)).filter((x) => x !== undefined);
 	const placed = pos.filter((x) => x != null);
 	const top3 = placed.filter((x) => x <= 3).length;

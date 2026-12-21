@@ -10,7 +10,7 @@
 //
 // run-weekly.ts calls scoreBatch() after each scrape, so Monday runs score themselves.
 import { parseArgs } from "node:util";
-import { type Client, env, namedIn, proseOf, sb } from "./lib.ts";
+import { type Client, env, namedBrands, proseOf, sb } from "./lib.ts";
 
 // OpenAI retires models without notice (gpt-5-mini went in Dec 2026): override with the
 // SENTIMENT_MODEL env var / repo variable instead of editing code.
@@ -270,16 +270,17 @@ export async function scoreRun(run: RunRow, client: SentClient) {
 	// Rank: position of the first entry that names the brand (worked out here, not by the model).
 	const rankOf = (name: string) => {
 		if (!isList) return null;
-		const i = entries.findIndex((e) => namedIn(proseOf(e), aliasesOf.get(name) ?? [name]));
+		const i = entries.findIndex((e) => namedBrands(proseOf(e), aliasesOf).has(name));
 		return i < 0 ? null : i + 1;
 	};
 
+	const named = namedBrands(proseOf(text), aliasesOf);
 	const seen = new Set<string>();
 	const brands: BrandSentiment[] = [];
 	for (const b of raw.brands) {
 		if (seen.has(b.name) || !aliasesOf.has(b.name)) continue;
 		// Only brands the answer really names (same rule as the scraper's "named").
-		if (!namedIn(proseOf(text), aliasesOf.get(b.name) ?? [b.name])) continue;
+		if (!named.has(b.name)) continue;
 		seen.add(b.name);
 		const quotes: Quote[] = [];
 		for (const q of b.quotes) {

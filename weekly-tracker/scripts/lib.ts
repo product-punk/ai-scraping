@@ -365,22 +365,130 @@ function escapeRegex(s: string): string {
 	return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** Answer prose with markdown link targets and bare URLs removed, lowercased. */
+/** Answer prose with markdown link targets and bare URLs removed. Case is kept: a shortened name only counts when capitalised. */
 export function proseOf(text: string): string {
 	return text
 		.replace(/\]\([^)]*\)/g, "]")
 		.replace(/https?:\/\/\S+/g, " ")
 		.replace(/[‘’ʼ`]/g, "'")
-		.toLowerCase();
+		.replace(/&amp;/g, "&");
 }
 
-/** Word-bounded, case-insensitive name match ("HUB International" won't match "hubinternational.com"). */
-export function namedIn(prose: string, names: string[]): boolean {
-	return names.some((n) => {
-		// Curly and straight apostrophes match each other (O’Driscoll = O'Driscoll).
-		const name = n.trim().toLowerCase().replace(/[‘’ʼ`]/g, "'");
-		return name && new RegExp(`(^|[^a-z0-9])${escapeRegex(name)}($|[^a-z0-9])`).test(prose);
-	});
+// Trailing words that describe the kind of business rather than name it: answers often drop
+// them ("Hartley Lane" for "Hartley Lane Solicitors").
+const DESCRIPTOR = /[\s,]+(?:solicitors?|law\s+firm|legal|insurance(?:\s+agency)?|academy|inc|ltd|llc|llp|plc|limited|corp|corporation|company|group|(?:&|and)\s+(?:co|company|associates|partners|sons))\.?$/i;
+
+interface Form {
+	text: string;
+	/** A form with the descriptor dropped: only counts when written as a name (capitalised). */
+	short: boolean;
+}
+
+/**
+ * A name plus the shorter forms an answer may use for it. A shortened form must still be at
+ * least two words, so "Keane Law" never becomes a bare surname.
+ */
+export function nameForms(name: string): string[] {
+	return forms(name).map((f) => f.text);
+}
+
+function forms(name: string): Form[] {
+	const out: Form[] = [{ text: name.trim(), short: false }];
+	let cur = name.trim();
+	for (let m = cur.match(DESCRIPTOR); m; m = cur.match(DESCRIPTOR)) {
+		cur = cur.slice(0, m.index).trim();
+		if (cur.split(/[\s,]+/).filter((w) => /[A-Za-z0-9]/.test(w)).length < 2) break;
+		out.push({ text: cur, short: true });
+	}
+	return out;
+}
+
+/**
+ * Regex for one name, tolerant of how answers space and punctuate it: "Harbor Point",
+ * "HarborPoint" and "Harbor-Point" match each other, and "&" matches "and". A camel-case join
+ * ("upLevel") allows only a hyphen, not a space, so "level up level two" isn't upLevel.
+ * A multi-word name run together and followed by ".com" is a domain (a citation, not a name).
+ */
+function formRegex(name: string): RegExp {
+	const words = name.replace(/[‘’ʼ`]/g, "'").split(/[\s.\-_/,]+/).filter(Boolean);
+	const body = words
+		.map((w) => (w === "&" || /^and$/i.test(w) ? "(?:&|and)" : w.split(/(?<=[a-z])(?=[A-Z])/).map(escapeRegex).join("-?")))
+		.join("[\\s.\\-_/,]*");
+	const notDomain = words.length > 1 ? "(?!\\.[a-z]{2,})" : "";
+	return new RegExp(`(?<![a-z0-9])${body}(?![a-z0-9])${notDomain}`, "gi");
+}
+
+/** Optimal-string-alignment distance, capped: true when a and b differ by at most one edit. */
+function withinOneEdit(a: string, b: string): boolean {
+	if (Math.abs(a.length - b.length) > 1) return false;
+	let i = 0;
+	while (i < a.length && i < b.length && a[i] === b[i]) i++;
+	if (i === a.length && i === b.length) return true;
+	const tail = (x: number, y: number) => a.slice(x) === b.slice(y);
+	return tail(i + 1, i + 1) || tail(i + 1, i) || tail(i, i + 1) || (a[i] === b[i + 1] && a[i + 1] === b[i] && tail(i + 2, i + 2));
+}
+
+// One-letter slips are only safe on long one-word names, compared word for word: across
+// several words they hit unrelated firms ("JB Solicitors" vs "Jo Solicitors").
+const FUZZY_MIN = 10;
+
+type Span = [number, number];
+
+/** Where the answer names one entity: exact-but-tolerant forms, then one-letter slips. */
+function spansOf(text: string, names: string[]): Span[] {
+	const out: Span[] = [];
+	const seen = new Set<string>();
+	for (const n of names) {
+		for (const f of forms(n ?? "")) {
+			if (!f.text || seen.has(f.text.toLowerCase())) continue;
+			seen.add(f.text.toLowerCase());
+			for (const m of text.matchAll(formRegex(f.text))) {
+				if (f.short && !/^[A-Z0-9]/.test(m[0])) continue;
+				out.push([m.index, m.index + m[0].length]);
+			}
+			const target = f.text.toLowerCase();
+			if (target.length < FUZZY_MIN || !/^[a-z0-9]+$/.test(target)) continue;
+			for (const m of text.matchAll(/[A-Za-z0-9]+/g)) {
+				const w = m[0].toLowerCase();
+				if (w !== target && withinOneEdit(w, target)) out.push([m.index, m.index + w.length]);
+			}
+		}
+	}
+	return out;
+}
+
+/**
+ * Whether the answer names the brand under any of `names`: case-insensitive and word-bounded
+ * ("HUB International" won't match "hubinternational.com"), tolerant of spacing and
+ * punctuation, of a dropped business descriptor, and of a one-letter slip in a long one-word
+ * name. `others` are the other tracked brands: a mention that is part of one of their names
+ * ("Byrne & Co" in "Clara Byrne & Co") is theirs, not this brand's.
+ */
+export function namedIn(prose: string, names: string[], others: string[][] = []): boolean {
+	const mine = spansOf(prose, names);
+	return mine.length > 0 && ownsOne(mine, others.flatMap((o) => spansOf(prose, o)));
+}
+
+// A match is another brand's when it starts partway into that brand's name, or shares its start inside a longer one.
+const ownsOne = (mine: Span[], theirs: Span[]) =>
+	mine.some(([s, e]) => !theirs.some(([ts, te]) => ts < e && te > s && (ts < s || (ts === s && te > e))));
+
+/** Every tracked brand's names, so each match can be checked against the others. */
+export function brandNames(client: Pick<Client, "name" | "aliases" | "competitors">): Map<string, string[]> {
+	return new Map([
+		[client.name, [client.name, ...(client.aliases ?? [])]],
+		...(client.competitors ?? []).map((c) => [c.name, [c.name, ...(c.aliases ?? [])]] as [string, string[]]),
+	]);
+}
+
+/** Which tracked brands (by name) the answer names. */
+export function namedBrands(prose: string, all: Map<string, string[]>): Set<string> {
+	const spans = new Map([...all].map(([name, names]) => [name, spansOf(prose, names)]));
+	const out = new Set<string>();
+	for (const [name, mine] of spans) {
+		if (mine.length && ownsOne(mine, [...spans].filter(([n]) => n !== name).flatMap(([, s]) => s))) out.add(name);
+	}
+	return out;
 }
 
 export function citedIn(citations: Citation[], domains: string[]): boolean {

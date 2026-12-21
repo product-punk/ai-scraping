@@ -15,8 +15,9 @@ import { parseArgs } from "node:util";
 import {
 	askOpenAi,
 	type Client,
+	brandNames,
 	citedIn,
-	namedIn,
+	namedBrands,
 	organicRankOf,
 	proseOf,
 	type ScrapeResult,
@@ -76,11 +77,10 @@ async function withRetry<T>(fn: () => Promise<T>): Promise<T> {
 
 async function storeRun(client: Client, batchId: string, prompt: string, provider: string, result: ScrapeResult) {
 	const prose = proseOf(result.text);
-	const brandMentioned = namedIn(prose, [client.name, ...client.aliases]);
+	const named = namedBrands(prose, brandNames(client));
+	const brandMentioned = named.has(client.name);
 	const brandCited = citedIn(result.citations, [client.domain]);
-	const competitorsMentioned = client.competitors
-		.filter((c) => namedIn(prose, [c.name, ...(c.aliases ?? [])]))
-		.map((c) => c.name);
+	const competitorsMentioned = client.competitors.filter((c) => named.has(c.name)).map((c) => c.name);
 	const competitorsCited = client.competitors.filter((c) => citedIn(result.citations, c.domains)).map((c) => c.name);
 
 	const aio = provider === AIO;

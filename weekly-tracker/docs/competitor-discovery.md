@@ -89,8 +89,8 @@ the JSON only holds the declared list.
 
 ```mermaid
 flowchart TD
-    ANS["One stored answer (run)"] --> P["proseOf(text)<br/>link targets and URLs removed,<br/>curly apostrophes normalised"]
-    P --> NM{"namedIn: any name or alias<br/>as a whole phrase?"}
+    ANS["One stored answer (run)"] --> P["proseOf(text)<br/>link targets and URLs removed,<br/>curly apostrophes and &amp;amp; normalised"]
+    P --> NM{"namedBrands: any name or alias<br/>as a whole phrase, and not part<br/>of another tracked brand's name?"}
     NM -- yes --> NAMED["named"]
     ANS --> CT{"citedIn: any citation on<br/>one of the brand's domains?"}
     CT -- yes --> CITED["cited"]
@@ -99,8 +99,23 @@ flowchart TD
     LS -- yes --> POS["position = first entry naming the brand<br/>(client: sentiment rank)<br/>none = in a list but not placed"]
 ```
 
-The same word-bounded rule runs in the scraper (`namedIn` in `scripts/lib.ts`) and in the
+A name matches as a whole phrase, ignoring case, and tolerates the ways answers write it:
+
+| Answers write | Matches | Rule |
+|---|---|---|
+| `HarborPoint`, `Harbor-Point`, `Harbor Point` | `Harbor Point Insurance` | spaces, hyphens, dots and commas between words are optional; `&` = `and` |
+| `Hartley Lane` | `Hartley Lane Solicitors` | a trailing descriptor (Solicitors, Insurance, Academy, & Co, LLC…) may be dropped, if at least two words are left and the short form is capitalised |
+| `Learnbrigde` | `Learnbridge` | one-letter slips, only for one-word names of 10+ letters |
+| `Clara Byrne & Co` | not `Byrne & Co` | a match that is part of another tracked brand's name belongs to that brand |
+
+It never matches a bare surname (`Keane Law` ≠ "Keane"), an everyday word left after dropping a descriptor
+(`Smart Signage Company` ≠ "smart signage"), a camel-case name split by a space (`upLevel` ≠ "up level"),
+or a multi-word name run into a domain (`HUB International` ≠ `hubinternational.com`). Spellings outside these
+rules still need an alias.
+
+The same rules run in the scraper (`namedBrands` / `namedIn` in `scripts/lib.ts`) and in the
 dashboard (`nameMatcher` in `dashboard/app.js`), so a name never counts differently in the two.
+After changing them, re-score stored answers with `node scripts/rescore.ts --dry-run`, then without `--dry-run`.
 
 ## 4. Metrics
 

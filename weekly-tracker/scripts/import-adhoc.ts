@@ -7,7 +7,7 @@
 // The companion "<name>-search-results.csv" is picked up automatically if present.
 import { existsSync, readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { type Client, citedIn, namedIn, proseOf, sb, toCitation } from "./lib.ts";
+import { brandNames, type Client, citedIn, namedBrands, proseOf, sb, toCitation } from "./lib.ts";
 import { uncategorised } from "./categorise.ts";
 import { scoreBatch } from "./sentiment.ts";
 
@@ -93,7 +93,8 @@ async function main() {
 			.map((c, i) => toCitation(c.url, c.title, i))
 			.filter((c): c is NonNullable<typeof c> => c !== null);
 		const prose = proseOf(d.text);
-		const brandMentioned = namedIn(prose, [client.name, ...client.aliases]);
+		const namedNow = namedBrands(prose, brandNames(client));
+		const brandMentioned = namedNow.has(client.name);
 		const brandCited = citedIn(citations, [client.domain]);
 		named += Number(brandMentioned);
 		cited += Number(brandCited);
@@ -106,7 +107,7 @@ async function main() {
 			location_code: d.provider === "chatgpt-scraped" && d.location ? Number(d.location) : null,
 			brand_mentioned: brandMentioned,
 			brand_cited: brandCited,
-			competitors_mentioned: client.competitors.filter((c) => namedIn(prose, [c.name, ...(c.aliases ?? [])])).map((c) => c.name),
+			competitors_mentioned: client.competitors.filter((c) => namedNow.has(c.name)).map((c) => c.name),
 			competitors_cited: client.competitors.filter((c) => citedIn(citations, c.domains)).map((c) => c.name),
 			web_queries: [],
 			text_content: d.text,

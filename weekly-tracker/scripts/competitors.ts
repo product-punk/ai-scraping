@@ -24,7 +24,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { baseDomain } from "./categorise.ts";
-import { type Citation, type Competitor, citedIn, isDeclared, namedIn, proseOf, sb } from "./lib.ts";
+import { brandNames, type Citation, type Competitor, citedIn, isDeclared, namedBrands, namedIn, proseOf, sb } from "./lib.ts";
 
 type ClientRow = {
 	id: string;
@@ -115,7 +115,8 @@ export async function recompute(client: ClientRow): Promise<number> {
 	let changed = 0;
 	for (const r of runs) {
 		const prose = proseOf(r.text_content ?? "");
-		const mentioned = client.competitors.filter((c) => namedIn(prose, namesOf(c))).map((c) => c.name);
+		const named = namedBrands(prose, brandNames(client));
+		const mentioned = client.competitors.filter((c) => named.has(c.name)).map((c) => c.name);
 		const cited = client.competitors.filter((c) => citedIn(byRun.get(r.id) ?? [], c.domains)).map((c) => c.name);
 		if (same(mentioned, r.competitors_mentioned ?? []) && same(cited, r.competitors_cited ?? [])) continue;
 		await sb("PATCH", `runs?id=eq.${r.id}`, { competitors_mentioned: mentioned, competitors_cited: cited }, "return=minimal");
