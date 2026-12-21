@@ -274,7 +274,10 @@ function renderClientForm() {
 	<div class="card save-bar"><span class="muted" id="cf-err" role="alert"></span>
 		<a class="btn" href="${create ? "#" : `#client=${encodeURIComponent(F.slug)}`}">Cancel</a>
 		<button class="btn solid" type="submit" id="cf-save">${create ? "Add client" : "Save changes"}</button></div>
-	</form>`;
+	</form>
+	${create ? "" : `<div class="card danger-zone"><h2 class="card-h">Delete this client</h2>
+		<p class="muted">Removes ${esc(F.name)} for good: prompts, every scrape and answer, citations, sentiment, insights, outreach, keywords, schedules and dashboard logins. The client's dashboard stops working. This can't be undone.</p>
+		<div class="row-end"><button class="btn danger" type="button" id="cf-delete">Delete client…</button></div></div>`}`;
 	bindClientForm();
 }
 
@@ -328,6 +331,7 @@ function bindClientForm() {
 	$("f-setcol").addEventListener("change", () => { collect(); renderClientForm(); });
 	["f-primary", "f-accent"].forEach((id) => $(id)?.addEventListener("input", (e) => { e.target.parentElement.lastChild.textContent = `${id === "f-primary" ? "Primary" : "Accent"} ${e.target.value}`; }));
 	bindCompCats();
+	$("cf-delete")?.addEventListener("click", deleteClient);
 	$("cf").addEventListener("submit", async (e) => {
 		e.preventDefault();
 		collect();
@@ -355,4 +359,32 @@ function bindCompCats() {
 		const n = el.dataset.compcat;
 		F.competitor_categories = el.checked ? uniq([...F.competitor_categories, n]) : F.competitor_categories.filter((x) => x !== n);
 	}));
+}
+
+/** Asks the admin to type the slug, then deletes the client and everything stored for it. */
+function deleteClient() {
+	const m = document.createElement("div");
+	m.className = "modal";
+	m.innerHTML = `<div class="card" role="dialog" aria-modal="true" aria-labelledby="del-title">
+		<h2 id="del-title">Delete ${esc(F.name)}?</h2>
+		<p class="muted">All of this client's history and dashboard logins are deleted for good. Type <b>${esc(F.slug)}</b> to confirm.</p>
+		<label class="fld"><span class="sr">Client slug</span><input id="del-slug" autocomplete="off" spellcheck="false" placeholder="${esc(F.slug)}"></label>
+		<div class="err" id="del-err" role="alert"></div>
+		<div class="row-end"><button class="btn" type="button" id="del-no">Cancel</button><button class="btn danger solid-danger" type="button" id="del-yes" disabled>Delete for good</button></div></div>`;
+	document.body.appendChild(m);
+	const input = m.querySelector("#del-slug"), yes = m.querySelector("#del-yes");
+	const close = () => m.remove();
+	input.addEventListener("input", () => { yes.disabled = input.value.trim() !== F.slug; });
+	m.querySelector("#del-no").addEventListener("click", close);
+	m.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
+	yes.addEventListener("click", async () => {
+		yes.disabled = true;
+		const res = await call("admin_delete_client", { p_slug: F.slug, p_confirm: input.value.trim() });
+		if (!res) return close();
+		if (res.error) { m.querySelector("#del-err").textContent = errText(res.error); yes.disabled = false; return; }
+		close();
+		toast(`${res.name} deleted`);
+		location.hash = "";
+	});
+	input.focus();
 }

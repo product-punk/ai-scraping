@@ -92,7 +92,7 @@ function nextRunText(c) {
 	return { text: "-", sub: c.active ? "Monday paused by global" : "weekly switched off" };
 }
 const ERRORS = {
-	session: "Your session ended. Sign in again.", status: "Unknown outreach status.", priority: "Priority must be P1, P2, P3 or auto.", relevant: "Target must be yes, no or auto.", note: "Notes can be at most 1000 characters.", client: "That client no longer exists.", busy: "A run for this client is already in progress.",
+	session: "Your session ended. Sign in again.", confirm: "Type the client's slug exactly to confirm.", status: "Unknown outreach status.", priority: "Priority must be P1, P2, P3 or auto.", relevant: "Target must be yes, no or auto.", note: "Notes can be at most 1000 characters.", client: "That client no longer exists.", busy: "A run for this client is already in progress.",
 	no_prompts: "This client has no prompts to run.", empty: "Nothing to save: no prompts given.", too_long: "Prompts can be at most 500 characters.",
 	too_many: "A client can have at most 500 active prompts.", last_prompt: "A client needs at least one active prompt.", keyword: "Keyword is too long.",
 	run_at: "Pick a date and time.", past: "That time is in the past.", note: "Note is too long (300 characters max).",

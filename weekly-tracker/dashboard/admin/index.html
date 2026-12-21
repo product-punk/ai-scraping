@@ -136,6 +136,10 @@ a { color: var(--brand); }
 .row-btns { white-space: nowrap; text-align: right; }
 .row-btns .linkbtn + .linkbtn { margin-left: 12px; }
 .linkbtn.danger { color: var(--bad); }
+.btn.danger { color: var(--bad); border-color: var(--bad); }
+.btn.danger.solid-danger { background: var(--bad); color: #fff; font-weight: 600; }
+.btn.danger.solid-danger:disabled { background: var(--bad-bg); color: var(--bad); }
+.danger-zone { border-color: var(--bad); }
 table.prompts td { vertical-align: middle; }
 table.prompts .chk { width: 28px; }
 table.prompts.removed td { color: var(--muted); }
