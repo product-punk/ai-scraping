@@ -281,7 +281,7 @@ Citations tab.
 
 | Key | Shape | Dashboard | Written by |
 |---|---|---|---|
-| `branding` | `{ primary, accent, dark, icon_url, icon_source, source, assumed, scraped_at }` | ● logo + theme | `brand.ts` |
+| `branding` | `{ primary, accent, dark, icon_url, icon_source, source, assumed, scraped_at }` | ● logo + theme | `brand.ts`, `/admin` (logo, colours; an admin logo has `icon_source: "admin"` and `brand.ts` keeps it) |
 | `offerings` | `[{ name, keywords[] }]` | ● offering fallback | upsert |
 | `domain_categories` | `{ "<domain>": "<client category>" }` | ● Citations chart | `categorise.ts --save` |
 | `domain_site_types` | `{ "<domain>": "<one of the 16 site types>" }` | ● Citations tables | `categorise.ts --save` |

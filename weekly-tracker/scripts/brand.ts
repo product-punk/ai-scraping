@@ -231,7 +231,9 @@ async function main() {
 		iconUrl = await storeIcon(client, readFileSync(file), type, file);
 		iconSource = `file:${file.split("/").pop()}`;
 	}
-	for (const cand of iconUrl ? [] : values.icon ? [{ url: values.icon, score: 0 }] : iconCandidates(html, base)) {
+	// A logo uploaded in /admin stays unless this run names another one.
+	const uploaded = (client.profile?.branding as Record<string, unknown> | undefined)?.icon_source === "admin";
+	for (const cand of iconUrl ? [] : values.icon ? [{ url: values.icon, score: 0 }] : uploaded ? [] : iconCandidates(html, base)) {
 		iconUrl = await uploadIcon(client, cand.url);
 		if (iconUrl) { iconSource = cand.url; break; }
 	}

@@ -45,6 +45,7 @@ async function rpc(fn, body) {
 }
 
 function toast(msg) {
+	document.querySelector(".toast")?.remove();
 	const t = document.createElement("div");
 	t.className = "toast";
 	t.setAttribute("role", "status");
@@ -97,7 +98,8 @@ const ERRORS = {
 	too_many: "A client can have at most 500 active prompts.", last_prompt: "A client needs at least one active prompt.", keyword: "Keyword is too long.",
 	run_at: "Pick a date and time.", past: "That time is in the past.", note: "Note is too long (300 characters max).",
 	schedule: "That scheduled run has already started or was removed.", action: "Unknown action.",
-	no_keywords: "This client has no AI Overview keywords to run.", kw_too_long: "Keywords can be at most 200 characters.",
+	no_keywords: "This client has no AI Overview keywords to run.", logo_type: "Use a PNG, JPG, WebP, SVG, GIF or ICO image.", logo_missing: "The logo didn't reach storage. Try again.", logo_url: "The logo address isn't valid.",
+	kw_too_long: "Keywords can be at most 200 characters.",
 	kw_too_many: "A client can have at most 500 active keywords.",
 };
 const errText = (e) => ERRORS[e] || e;
@@ -346,8 +348,10 @@ function route() {
 	return false;
 }
 const CV = { q: "", sel: new Set(), edit: null, showRemoved: false };
-// Google AI Overview keywords section: search, selection, removed list, sheet preview.
-const KV = { q: "", sel: new Set(), showRemoved: false, sheet: null };
+// Google AI Overview keywords section: search, selection, removed list.
+const KV = { q: "", sel: new Set(), showRemoved: false };
+// Sheets being added on the client page, per list: { up, book, scan } (upload.js, sheet.js).
+const SHEETS = { prompts: null, keywords: null };
 // Outreach section state: view = "relevance" | "all" | a category name.
 const OV = { view: "relevance", q: "", sel: new Set() };
 // Citations export: which batches, which category, cited only or also search results.
@@ -391,7 +395,8 @@ async function openClient(slug, { quiet = false } = {}) {
 	if (res.error) { toast(errText(res.error)); location.hash = ""; return; }
 	if (CLIENT?.client.slug !== slug) {
 		Object.assign(CV, { q: "", sel: new Set(), edit: null, showRemoved: false });
-		Object.assign(KV, { q: "", sel: new Set(), showRemoved: false, sheet: null });
+		Object.assign(KV, { q: "", sel: new Set(), showRemoved: false });
+		Object.assign(SHEETS, { prompts: null, keywords: null });
 		Object.assign(OV, { view: "relevance", q: "", sel: new Set() });
 		Object.assign(XV, { scope: "latest", cat: "", source: "cited", busy: false });
 	}
@@ -424,6 +429,8 @@ function renderClient() {
 	const shown = c.prompts.filter((p) => !q || p.toLowerCase().includes(q) || String(c.keywords[p] || "").toLowerCase().includes(q));
 	const weeklyNote = !c.active ? "This client's weekly switch is off, so the Monday scrape skips them." : !CLIENT.global ? "The Monday scrape is paused for all clients (global switch)." : `Included in the Monday scrape (next ${fmtDateTime(nextMonday())}).`;
 
+	// The page is rebuilt on every change and while a run is polled: keep text that isn't added yet.
+	const drafts = ["add-text", "add-kw", "k-text"].map((id) => [id, $(id)?.value || ""]);
 	$("app").innerHTML = `
 	<div class="topline"><h1><a href="#" class="back" aria-label="Back to all clients">${icon('<path d="M15 18l-6-6 6-6"/>')}</a>${esc(c.name)}<small>${esc(c.domain)}</small></h1>
 		<div class="actions"><a class="btn" href="#edit=${encodeURIComponent(c.slug)}">Edit details</a><button class="icon-btn" id="refresh" type="button" title="Reload">${icon('<path d="M21 12a9 9 0 1 1-2.6-6.4M21 3v6h-6"/>')}<span>Refresh</span></button>${themeBtn()}</div></div>
@@ -464,6 +471,7 @@ function renderClient() {
 				<label class="fld">Keyword (optional)<input id="add-kw" maxlength="120" placeholder="e.g. conveyancing solicitor riverton"></label>
 				<div class="form-actions"><button type="submit" class="btn solid">Add prompts</button></div>
 			</form>
+			<div id="sheet-prompts" class="sheet-zone"></div>
 			<div class="filters">
 				<input type="search" id="p-q" placeholder="Search prompts or keywords" value="${esc(CV.q)}" aria-label="Search prompts">
 				<span class="count">${shown.length} of ${c.prompts.length}</span>
@@ -505,6 +513,7 @@ function renderClient() {
 			${log.length ? `<ul class="log">${log.map((l) => `<li><time>${esc(fmtDateTime(l.created_at))}</time><span><b>${esc(l.admin)}</b> ${esc(logText(l))}</span></li>`).join("")}</ul>` : `<div class="muted">No changes yet.</div>`}
 		</div>
 	</div>`;
+	for (const [id, v] of drafts) $(id).value = v;
 	bindClient();
 }
 
@@ -525,7 +534,6 @@ function keywordsCard(active) {
 	const shown = keywordsShown();
 	const checked = all.filter((k) => k.aio_shown != null), triggering = checked.filter((k) => k.aio_shown).length;
 	const mondayNote = !c.aio_active ? "Monday AI Overview scrape is off for this client." : !CLIENT.global ? "Monday scrape is paused for all clients (global switch)." : `Included in the Monday scrape (next ${fmtDateTime(nextMonday())}).`;
-	const sheet = KV.sheet;
 	return `<div class="grid"><div class="card c12">
 		<div class="sec-title"><h2>Google AI Overview keywords <span class="muted">${all.length} active${removed.length ? ` · ${removed.length} removed` : ""}${checked.length ? ` · ${triggering} of ${checked.length} trigger an AI Overview` : ""}</span></h2>
 			<label class="switch"><input type="checkbox" id="k-aio" ${c.aio_active ? "checked" : ""} aria-label="Monday AI Overview scrape for ${esc(c.name)}"><span class="track"></span><span>Monday AI Overview</span></label></div>
@@ -534,11 +542,9 @@ function keywordsCard(active) {
 			<span class="muted">All ${all.length} keywords, about <b>$${aioCost(all.length).toFixed(2)}</b>. Runs even when the Monday switches are off.</span></div>
 		<form id="k-form" class="add-form">
 			<label class="fld grow">Add keywords (one per line)<textarea id="k-text" rows="3" placeholder="conveyancing solicitor riverton"></textarea></label>
-			<div class="form-actions"><label class="upload"><input type="file" id="k-file" accept=".xlsx,.xls,.csv,.txt"><span>Upload sheet</span></label><button type="submit" class="btn solid">Add keywords</button></div>
+			<div class="form-actions"><button type="submit" class="btn solid">Add keywords</button></div>
 		</form>
-		${sheet ? `<div class="sheet-preview"><b>${esc(sheet.name)}</b>: ${sheet.keywords.length} keyword${sheet.keywords.length === 1 ? "" : "s"} found${sheet.column ? ` in column "${esc(sheet.column)}"` : " in the first column"}${sheet.tab ? ` of tab "${esc(sheet.tab)}"` : ""}.
-			<div class="muted small">${esc(sheet.keywords.slice(0, 8).join(" · "))}${sheet.keywords.length > 8 ? ` · +${sheet.keywords.length - 8} more` : ""}</div>
-			<div class="row-end"><button class="btn" type="button" id="k-sheet-cancel">Cancel</button><button class="btn solid" type="button" id="k-sheet-add" ${sheet.keywords.length ? "" : "disabled"}>Add ${sheet.keywords.length} keywords</button></div></div>` : ""}
+		<div id="sheet-keywords" class="sheet-zone"></div>
 		<div class="filters">
 			<input type="search" id="k-q" placeholder="Search keywords" value="${esc(KV.q)}" aria-label="Search keywords">
 			<span class="count">${shown.length} of ${all.length}</span>
@@ -559,45 +565,58 @@ function keywordsCard(active) {
 	</div></div>`;
 }
 
-// A keyword sheet: .csv/.txt, or .xlsx/.xls (first tab whose name mentions "keyword", else the
-// first tab). Takes the column headed "Keyword" (or "Keywords", "Search term", "Query"),
-// otherwise the first column. Blank cells and repeats are dropped.
-async function readKeywordSheet(file) {
-	let rows, tab = null;
-	if (/\.(csv|txt)$/i.test(file.name)) {
-		const text = await file.text();
-		rows = text.split(/\r?\n/).map((line) => (/\.csv$/i.test(file.name) ? parseCsvLine(line) : [line]));
-	} else {
-		const XLSX = await loadXlsx();
-		const wb = XLSX.read(await file.arrayBuffer(), { type: "array" });
-		tab = wb.SheetNames.find((n) => /keyword/i.test(n)) || wb.SheetNames[0];
-		rows = XLSX.utils.sheet_to_json(wb.Sheets[tab], { header: 1, blankrows: false, defval: "" });
-	}
-	const isHead = (v) => /^(keywords?|search terms?|search quer(y|ies)|quer(y|ies)|aio keywords?)$/i.test(String(v).trim());
-	let col = 0, start = 0, column = null;
-	const hr = rows.slice(0, 10).findIndex((r) => r.some(isHead));
-	if (hr >= 0) { col = rows[hr].findIndex(isHead); start = hr + 1; column = String(rows[hr][col]).trim(); }
-	const seen = new Set(), keywords = [];
-	for (const r of rows.slice(start)) {
-		const k = String(r[col] ?? "").trim().replace(/\s+/g, " ");
-		if (!k || seen.has(k.toLowerCase()) || isHead(k)) continue;
-		seen.add(k.toLowerCase());
-		keywords.push(k);
-	}
-	return { name: file.name, tab, column, keywords };
+// ---------- adding prompts or keywords from a sheet ----------
+/** Why a row of the sheet isn't new for this client ("" when it is). */
+function sheetStatus(kind, text) {
+	const c = CLIENT.client, k = text.toLowerCase();
+	const [now, removed] = kind === "prompts" ? [c.prompts, c.archived_prompts] : [(c.aio_keywords || []).map(kwText), c.archived_aio_keywords || []];
+	if (now.some((x) => x.toLowerCase() === k)) return "Already tracked";
+	return removed.some((x) => x.toLowerCase() === k) ? "Removed earlier; restore it below" : "";
 }
-function parseCsvLine(line) {
-	const out = [];
-	let cur = "", q = false;
-	for (let i = 0; i < line.length; i++) {
-		const ch = line[i];
-		if (q) { if (ch === '"' && line[i + 1] === '"') { cur += '"'; i++; } else if (ch === '"') q = false; else cur += ch; }
-		else if (ch === '"') q = true;
-		else if (ch === ",") { out.push(cur); cur = ""; }
-		else cur += ch;
+function paintSheet(kind) {
+	const box = $(`sheet-${kind}`), s = SHEETS[kind], id = `sheet-${kind}`;
+	if (!box) return;
+	const fresh = s?.scan ? s.scan.items.filter((x) => !sheetStatus(kind, x.text)) : [];
+	const one = kind === "prompts" ? "prompt" : "keyword";
+	box.innerHTML = `${uploadHtml(id, s?.up, { label: `Or upload a sheet of ${kind}`, hint: kind === "prompts" ? "The prompt workbook, or any sheet with a Prompt column (.xlsx, .xls, .csv, .txt)" : "Any sheet with a Keyword column (.xlsx, .xls, .csv, .txt)", accept: SHEET_ACCEPT })}
+		${s?.scan && s.up.state !== "busy" ? `${reviewHtml(s.scan, (t) => sheetStatus(kind, t))}
+			${s.error ? `<div class="up-err" role="alert">${esc(s.error)}</div>` : ""}
+			<div class="row-end"><button class="btn" type="button" data-sheet-cancel>Cancel</button><button class="btn solid" type="button" data-sheet-add ${fresh.length && !s.saving ? "" : "disabled"}>${s.saving ? `<span class="spin"></span>Adding ${plural(fresh.length, one)}…` : s.error ? "Try again" : fresh.length ? `Add ${plural(fresh.length, one)}` : "Nothing new to add"}</button></div>` : ""}`;
+	const clear = () => { SHEETS[kind] = null; paintSheet(kind); };
+	bindUpload(box, id, (file) => readSheet(kind, file), clear);
+	if (s?.scan) bindReview(box, s.book, s.scan, (scan) => { Object.assign(s, { scan, error: "" }); Object.assign(s.up, { summary: sheetSummary(kind, scan), warn: !scan.items.length }); paintSheet(kind); });
+	box.querySelector("[data-sheet-cancel]")?.addEventListener("click", clear);
+	box.querySelector("[data-sheet-add]")?.addEventListener("click", () => addFromSheet(kind, fresh));
+}
+const sheetSummary = (kind, scan) => (scan.items.length ? `Read. Check the list, then add the new ${kind}; nothing is saved yet.` : "Read, but nothing could be taken from it.");
+async function readSheet(kind, file) {
+	const s = (SHEETS[kind] = { up: null, book: null, scan: null });
+	const book = await openWithProgress(file, (up) => { s.up = up; if (SHEETS[kind] === s) paintSheet(kind); });
+	if (!book || SHEETS[kind] !== s) return;
+	const scan = scanList(book, kind);
+	Object.assign(s, { book, scan, up: { state: "done", warn: !scan.items.length, name: file.name, size: file.size, summary: sheetSummary(kind, scan) } });
+	paintSheet(kind);
+}
+async function addFromSheet(kind, fresh) {
+	const s = SHEETS[kind], slug = CLIENT.client.slug, texts = fresh.map((x) => x.text);
+	Object.assign(s, { saving: true, error: "" });
+	paintSheet(kind);
+	let res;
+	if (kind === "prompts") {
+		const tags = promptTags(s.book, { items: fresh });
+		res = await call("admin_prompts", { p_slug: slug, p_action: "add", p_prompts: texts, p_keyword: null, p_tags: tags });
+	} else res = await call("admin_keywords", { p_slug: slug, p_action: "add", p_keywords: texts });
+	if (!res) return;
+	s.saving = false;
+	if (res.error) {
+		s.error = `Nothing was added: ${/PGRST202|Could not find the function/.test(res.error) ? "the database isn't ready for sheets of prompts yet (migration 20261222000000_admin_uploads.sql)." : errText(res.error)}`;
+		if (SHEETS[kind] === s) paintSheet(kind);
+		return;
 	}
-	out.push(cur);
-	return out;
+	const done = (res.added?.length || 0) + (res.restored?.length || 0);
+	toast(`${plural(done, kind === "prompts" ? "prompt" : "keyword")} added${res.skipped?.length ? `, ${res.skipped.length} already there` : ""}`);
+	if (SHEETS[kind] === s) SHEETS[kind] = null;
+	if (routeSlug() === slug) openClient(slug, { quiet: true });
 }
 
 async function keywordAction(action, keywords) {
@@ -611,7 +630,7 @@ async function keywordAction(action, keywords) {
 	if (res.skipped?.length) parts.push(`${res.skipped.length} already there`);
 	toast(parts.join(", ") || "No change");
 	KV.sel.clear();
-	KV.sheet = null;
+	if (action === "add") $("k-text").value = "";
 	openClient(CLIENT.client.slug, { quiet: true });
 }
 
@@ -646,19 +665,7 @@ function bindKeywords() {
 		if (!lines.length) return toast("Nothing to add: no keywords given.");
 		keywordAction("add", lines);
 	});
-	$("k-file").addEventListener("change", async (e) => {
-		const file = e.target.files?.[0];
-		if (!file) return;
-		try {
-			KV.sheet = await readKeywordSheet(file);
-			if (!KV.sheet.keywords.length) toast("No keywords found in that sheet.");
-		} catch (err) {
-			toast(`Couldn't read the sheet: ${err.message}`);
-		}
-		renderClient();
-	});
-	$("k-sheet-cancel")?.addEventListener("click", () => { KV.sheet = null; renderClient(); });
-	$("k-sheet-add")?.addEventListener("click", () => keywordAction("add", KV.sheet.keywords));
+	paintSheet("keywords");
 	$("k-q").addEventListener("input", (e) => {
 		KV.q = e.target.value;
 		const pos = e.target.selectionStart;
@@ -873,6 +880,7 @@ function logText(l) {
 		case "aio.weekly": return `switched the Monday AI Overview scrape ${d.enabled ? "on" : "off"}`;
 		case "client.create": return `added this client (${d.prompts} prompts, ${d.competitors} competitors, login ${d.username})`;
 		case "client.update": return "edited the client details";
+		case "client.logo": return d.removed ? "removed the logo" : "changed the logo";
 		case "schedule.save": return `scheduled a run for ${fmtDateTime(d.run_at)}${d.note ? ` (${d.note})` : ""}`;
 		case "schedule.delete": return `cancelled the run scheduled for ${fmtDateTime(d.run_at)}`;
 		case "outreach.visibility": return d.visible ? "showed the Outreach tab to the client" : "hid the Outreach tab from the client";
@@ -898,6 +906,7 @@ async function promptAction(action, prompts, keyword) {
 	if (res.skipped?.length) parts.push(`${res.skipped.length} already there`);
 	toast(parts.join(", ") || "No change");
 	CV.sel.clear();
+	if (action === "add") { $("add-text").value = ""; $("add-kw").value = ""; }
 	openClient(CLIENT.client.slug, { quiet: true });
 }
 
@@ -975,6 +984,7 @@ function bindClient() {
 	}));
 
 	// prompts
+	paintSheet("prompts");
 	$("add-form").addEventListener("submit", (e) => {
 		e.preventDefault();
 		const lines = $("add-text").value.split("\n").map((l) => l.trim()).filter(Boolean);

@@ -3,9 +3,9 @@
 // admin_save_client RPC (migration 20261203000000_admin_runs.sql). A prompt-library
 // workbook (.xlsx, "Representative AI Search Prompt Library Workbook" template) can fill the
 // form: Business Scope, Prompt Library (+ AI Prompt Drafting / Prompting Keywords Used for
-// keywords) and Competitors tabs. Uses globals from admin.js ($, esc, call, toast, ...).
+// keywords) and Competitors tabs. A plain sheet with a Prompt column works too. A file only ever
+// adds to what was typed. Uses globals from admin.js ($, esc, call, toast, ...), sheet.js and upload.js.
 
-const XLSX_SRC = "https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js";
 const COUNTRIES = [[2372, "Ireland"], [2840, "United States"], [2826, "United Kingdom"], [2356, "India"], [2124, "Canada"], [2036, "Australia"], [2276, "Germany"], [2250, "France"], [2724, "Spain"]];
 const LANGS = [["en", "English"], ["de", "German"], ["fr", "French"], ["es", "Spanish"], ["hi", "Hindi"]];
 const BUSINESS_TYPES = ["services", "products", "software", "marketplace", "other"];
@@ -22,14 +22,18 @@ Object.assign(ERRORS, {
 const slugify = (s) => String(s || "").toLowerCase().replace(/['’]/g, "").replace(/&/g, " and ").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 49);
 const list = (s) => String(s || "").split(/[,\n]/).map((x) => x.trim()).filter(Boolean);
 const lines = (s) => String(s || "").split("\n").map((x) => x.trim()).filter(Boolean);
-const uniq = (a) => [...new Set(a)];
 
 let F = null; // form state
+let LOGO_RETRY = null; // { slug, logo, logoUp, why } from a client that was added without its logo
 
 function blankForm() {
 	return { mode: "create", slug: "", slugTouched: false, name: "", domain: "", aliases: "", location_code: 2840, language_code: "en", include_openai: true,
 		username: "", active: false, prompts: "", tags: {}, competitors: "", business_type: "services", offerings: "", notes: "", legacy_names: "",
-		sentiment_labels: "", categories: "", competitor_categories: [], setColours: false, primary: "#1f4fd1", accent: "#f5a623", file: null, warnings: [] };
+		sentiment_labels: "", categories: "", competitor_categories: [], setColours: false, primary: "#1f4fd1", accent: "#f5a623",
+		// The uploaded sheet: its state, tabs and prompt list, and what it put in the form (so a new
+		// version replaces that and nothing else).
+		up: null, book: null, scan: null, filled: {}, filePrompts: [], fileComps: [], warnings: [], addNew: true, existingPrompts: [], archivedPrompts: [],
+		icon: "", logo: null, logoUp: null, logoRemoved: false };
 }
 
 function formFromClient(c) {
@@ -41,7 +45,8 @@ function formFromClient(c) {
 		notes: p.notes || "", legacy_names: (p.legacy_names || []).join(", "), sentiment_labels: (p.sentiment_labels || []).join(", "),
 		categories: (p.client_categories || []).filter((x) => x.name !== "Other").map((x) => `${x.name} | ${x.site_type}`).join("\n"),
 		competitor_categories: p.competitor_categories || [], setColours: !!(p.branding?.primary), primary: p.branding?.primary || "#1f4fd1", accent: p.branding?.accent || "#f5a623",
-		found: c.found_competitors || 0, promptCount: c.prompts.length, existingPrompts: [...c.prompts, ...(c.archived_prompts || [])] };
+		found: c.found_competitors || 0, promptCount: c.prompts.length, existingPrompts: [...c.prompts], archivedPrompts: [...(c.archived_prompts || [])],
+		icon: /^https:\/\//.test(p.branding?.icon_url || "") ? p.branding.icon_url : "" };
 }
 
 // ---------- workbook ----------
@@ -64,20 +69,10 @@ function keywordsFromRaw(raw) {
 	if (/^[a-z ]+:/i.test(parts[0])) return [];
 	return uniq(s.split(",").map((k) => k.trim().toLowerCase()).filter(Boolean));
 }
-function loadXlsx() {
-	if (window.XLSX) return Promise.resolve(window.XLSX);
-	return new Promise((resolve, reject) => {
-		const s = document.createElement("script");
-		s.src = XLSX_SRC;
-		s.onload = () => resolve(window.XLSX);
-		s.onerror = () => reject(new Error("Couldn't load the Excel reader"));
-		document.head.appendChild(s);
-	});
-}
-const norm = (h) => String(h ?? "").toLowerCase().replace(/\(auto\)/g, "").replace(/[^a-z0-9]+/g, " ").trim();
-function sheetRows(XLSX, wb, ...names) {
-	const name = wb.SheetNames.find((n) => names.some((want) => norm(n) === norm(want))) || wb.SheetNames.find((n) => names.some((want) => norm(n).includes(norm(want))));
-	return name ? XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, blankrows: false, defval: "" }) : null;
+/** A tab's rows by name: exact match first, then a name that contains it. */
+function rowsOf(book, ...names) {
+	const tab = book.tabs.find((t) => names.some((want) => norm(t.name) === norm(want))) || book.tabs.find((t) => names.some((want) => norm(t.name).includes(norm(want))));
+	return tab ? tab.rows : null;
 }
 /** Rows as objects keyed by normalised header, using the first row that has all `need` headers.
  *  A header matches when it is the wanted name or contains it as a word ("Firm/Name" → "firm name"). */
@@ -87,13 +82,39 @@ function table(rows, need) {
 	const hi = rows.findIndex((r) => need.every((n) => r.some((c) => headerIs(c, n))));
 	if (hi < 0) return null;
 	const head = rows[hi].map(norm);
-	return rows.slice(hi + 1).map((r) => Object.fromEntries(head.map((h, i) => [h, String(r[i] ?? "").trim()]))).filter((o) => Object.values(o).some(Boolean));
+	return rows.slice(hi + 1).map((r) => Object.fromEntries(head.map((h, i) => [h, r[i] === NO_VALUE ? "" : String(r[i] ?? "").trim()]))).filter((o) => Object.values(o).some(Boolean));
 }
 
-function parseWorkbook(XLSX, wb) {
+/** Tags for a scanned prompt list. The keyword is the prompt row's own keyword column when the sheet
+ *  has one; then the prompt's AI Prompt Drafting row, found by its Constraint (Source Evidence IDs can
+ *  be stale after prompts are renumbered), else by the Source Evidence input ID; then a "Prompting
+ *  Keywords Used" tab (Prompt ID → Keyword). */
+function promptTags(book, scan) {
+	const drafting = table(rowsOf(book, "AI Prompt Drafting"), ["input id", "raw audience language"]) || [];
+	const usedById = new Map();
+	for (const r of table(rowsOf(book, "Prompting Keywords Used", "Keywords"), ["prompt", "keyword"]) || [])
+		if (r.prompt && r.keyword) usedById.set(r.prompt, uniq([...(usedById.get(r.prompt) || []), r.keyword]));
+	const tags = {};
+	for (const { text, cells: r } of scan.items) {
+		const own = Object.keys(r).filter((h) => HEADS.keywords.some((f) => f(h))).map((h) => r[h])[0];
+		const inputId = ((r["source evidence"] || "").match(/^([A-Z]{1,4}-\d+)/) || [])[1];
+		const byConstraint = r.constraint ? drafting.filter((d) => norm(d.constraint) === norm(r.constraint)) : [];
+		const draft = byConstraint.length === 1 ? byConstraint[0] : inputId && drafting.find((d) => d["input id"] === inputId);
+		const id = r["prompt id"] || r.id;
+		const keywords = uniq([...keywordsFromRaw(own), ...keywordsFromRaw(draft?.["raw audience language"]), ...(usedById.get(id) || []).map((k) => k.toLowerCase())]);
+		tags[text] = Object.fromEntries(Object.entries({
+			id, offering: r["product topic"] || r.offering, audience: r.audience, stage: r["journey stage"] || r.stage, prompt_type: r["prompt type"],
+			constraint: r.constraint, intent: r.intent, location: r.location, keyword: keywords[0], keywords,
+		}).filter(([, v]) => v && v.length));
+	}
+	return tags;
+}
+
+/** Everything in the workbook except the prompts: business details, offerings, competitors. */
+function parseWorkbook(book, scan) {
 	const out = { warnings: [] };
 	// Business Scope: Field | Your input
-	const scope = table(sheetRows(XLSX, wb, "Business Scope"), ["field", "your input"]);
+	const scope = table(rowsOf(book, "Business Scope"), ["field", "your input"]);
 	if (scope) {
 		const get = (label) => scope.find((r) => r.field.toLowerCase().startsWith(label))?.["your input"] || "";
 		const brand = get("brand");
@@ -110,46 +131,13 @@ function parseWorkbook(XLSX, wb) {
 		const model = `${get("business model")} ${get("vertical")}`.toLowerCase();
 		out.business_type = /software|saas|app\b/.test(model) ? "software" : /service|firm|agency|broker|solicitor|clinic|consult/.test(model) ? "services" : /product|store|shop|retail|brand/.test(model) ? "products" : "services";
 		out.notes = scope.filter((r) => r["your input"]).map((r) => `${r.field}: ${r["your input"]}`).join("\n");
-	} else out.warnings.push('No "Business Scope" tab found; fill the basics by hand.');
+	} else out.warnings.push('No "Business Scope" tab, so the business details are left for you to fill in.');
 
-	// Keywords come from the prompt's AI Prompt Drafting row, found by its Constraint (Source
-	// Evidence IDs can be stale after prompts are renumbered), else by the Source Evidence input ID;
-	// then from a "Prompting Keywords Used" tab (Prompt ID → Keyword).
-	const drafting = table(sheetRows(XLSX, wb, "AI Prompt Drafting"), ["input id", "raw audience language"]) || [];
-	const used = table(sheetRows(XLSX, wb, "Prompting Keywords Used", "Keywords"), ["prompt", "keyword"]) || [];
-	const usedById = new Map();
-	for (const r of used) if (r.prompt && r.keyword) usedById.set(r.prompt, uniq([...(usedById.get(r.prompt) || []), r.keyword]));
-
-	// Prompt Library: the approved prompts and their tags.
-	const lib = table(sheetRows(XLSX, wb, "Prompt Library"), ["approved prompt"]);
-	if (lib) {
-		const rows = lib.filter((r) => r["approved prompt"] && !/reject/i.test(r["review status"] || ""));
-		out.prompts = [];
-		out.tags = {};
-		let noKw = 0;
-		for (const r of rows) {
-			const prompt = r["approved prompt"].replace(/\s+/g, " ").trim();
-			if (out.prompts.some((p) => p.toLowerCase() === prompt.toLowerCase())) continue;
-			out.prompts.push(prompt);
-			const ev = r["source evidence"] || "";
-			const inputId = (ev.match(/^([A-Z]{1,4}-\d+)/) || [])[1];
-			const byConstraint = r.constraint ? drafting.filter((d) => norm(d.constraint) === norm(r.constraint)) : [];
-			const draft = byConstraint.length === 1 ? byConstraint[0] : drafting.find((d) => d["input id"] === inputId);
-			const keywords = uniq([...keywordsFromRaw(draft?.["raw audience language"]), ...(usedById.get(r["prompt id"]) || []).map((k) => k.toLowerCase())]);
-			const keyword = keywords[0];
-			if (!keyword) noKw++;
-			out.tags[prompt] = Object.fromEntries(Object.entries({
-				id: r["prompt id"], offering: r["product topic"], audience: r.audience, stage: r["journey stage"], prompt_type: r["prompt type"],
-				constraint: r.constraint, keyword, keywords: keyword ? keywords : undefined,
-			}).filter(([, v]) => v && (!Array.isArray(v) || v.length)));
-		}
-		out.offerings = uniq(rows.map((r) => r["product topic"]).filter(Boolean));
-		if (out.offerings.length > 15) out.offerings = []; // per-prompt topics, not a short offering list
-		if (noKw) out.warnings.push(`${noKw} prompt${noKw === 1 ? " has" : "s have"} no keyword in the workbook (their drafting row cites the site or manual input, not keyword research). That's fine; they just show no keyword.`);
-	} else out.warnings.push('No "Prompt Library" tab with an "Approved Prompt" column found; paste prompts by hand.');
+	out.offerings = uniq(scan.items.map((x) => x.cells["product topic"]).filter(Boolean));
+	if (out.offerings.length > 15) out.offerings = []; // per-prompt topics, not a short offering list
 
 	// Competitors: Firm/Name | Match name | Domain
-	const compRows = sheetRows(XLSX, wb, "Competitors");
+	const compRows = rowsOf(book, "Competitors");
 	const comps = table(compRows, ["firm", "domain"]) || table(compRows, ["name", "domain"]) || table(compRows, ["competitor", "domain"]);
 	if (comps) {
 		out.competitors = comps.map((r) => {
@@ -159,33 +147,158 @@ function parseWorkbook(XLSX, wb) {
 			const aliases = list(match).filter((a) => a.toLowerCase() !== name.toLowerCase() && a.replace(/[^a-z0-9]/gi, "").length >= 4);
 			const domains = String(r.domain || "").split(/[\s,;]+/).map((d) => d.replace(/^https?:\/\/(www\.)?/i, "").replace(/\/.*$/, "").toLowerCase()).filter((d) => d.includes("."));
 			return name ? [name, domains.join(", "), aliases.join(", ")].join(" | ").replace(/( \| )+$/, "") : "";
-		}).filter(Boolean).join("\n");
+		}).filter(Boolean);
+	} else if (compRows) {
+		// Just a list of names under a "Competitors" title, with remarks in brackets.
+		const col = Math.min(...compRows.map((r) => r.findIndex((v) => clean(v))).filter((i) => i >= 0));
+		out.competitors = uniq(compRows.map((r) => clean(r[col]).replace(/\s*\([^)]*\)/g, "").trim()).filter((v) => v && v.length <= 60 && !/^(competitors?|names?|firms?|brands?)$/i.test(v)));
+		if (out.competitors.length) out.warnings.push('The "Competitors" tab has names but no Name and Domain columns; add their websites below.');
 	}
+	if (!out.competitors?.length) out.warnings.push("No competitors were found in this file; add them by hand.");
 	return out;
 }
 
-async function readWorkbook(file) {
-	try {
-		const XLSX = await loadXlsx();
-		const wb = XLSX.read(await file.arrayBuffer(), { type: "array" });
-		const w = parseWorkbook(XLSX, wb);
-		if (F.mode === "create") {
-			for (const k of ["name", "domain", "location_code", "language_code", "business_type", "notes"]) if (w[k]) F[k] = w[k];
-			if (w.aliases?.length) F.aliases = w.aliases.join(", ");
-			if (w.prompts?.length) F.prompts = w.prompts.join("\n");
-			if (w.offerings?.length) F.offerings = w.offerings.join("\n");
-			if (!F.slugTouched) F.slug = slugify(F.name);
+// ---------- applying a file to the form ----------
+const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+const compName = (l) => l.split("|")[0].trim();
+const compLine = (parts) => parts.join(" | ").replace(/( \| )+$/, "");
+/** Adds the file's competitors: a name already listed keeps its line and gains websites and spellings. */
+function mergeCompetitors(current, incoming) {
+	const out = lines(current), added = [];
+	for (const l of incoming) {
+		const i = out.findIndex((x) => same(compName(x), compName(l)));
+		if (i < 0) { out.push(l); added.push(l); continue; }
+		const a = out[i].split("|"), b = l.split("|");
+		const join = (k) => { const have = list(a[k]); return [...have, ...list(b[k]).filter((v) => !have.some((h) => same(h, v)))].join(", "); };
+		out[i] = compLine([compName(out[i]), join(1), join(2)]);
+	}
+	return { text: out.join("\n"), added };
+}
+/** Takes back what the previous file put in the form, except anything edited since. */
+function undoFile() {
+	const blank = blankForm();
+	for (const [k, v] of Object.entries(F.filled)) if (F[k] === v) F[k] = blank[k];
+	if (F.mode === "create") {
+		F.prompts = lines(F.prompts).filter((p) => !F.filePrompts.includes(p)).join("\n");
+		if (!F.slugTouched) F.slug = slugify(F.name);
+	}
+	F.competitors = lines(F.competitors).filter((l) => !F.fileComps.includes(l)).join("\n");
+	Object.assign(F, { filled: {}, filePrompts: [], fileComps: [], tags: {}, warnings: [], kept: [] });
+}
+const KEPT = { name: "brand name", domain: "website", location_code: "country", language_code: "language", business_type: "business type", notes: "notes", aliases: "spellings", offerings: "offerings" };
+function applyFile() {
+	undoFile();
+	const w = parseWorkbook(F.book, F.scan);
+	const create = F.mode === "create";
+	if (create) {
+		const blank = blankForm();
+		const values = { name: w.name, domain: w.domain, location_code: w.location_code, language_code: w.language_code, business_type: w.business_type, notes: w.notes,
+			aliases: w.aliases?.join(", "), offerings: w.offerings.join("\n") };
+		for (const [k, v] of Object.entries(values)) {
+			if (!v || F[k] === v) continue;
+			if (F[k] === blank[k]) { F[k] = v; F.filled[k] = v; } else F.kept.push(KEPT[k]);
 		}
-		if (w.competitors) F.competitors = w.competitors;
-		else F.warnings = [...(w.warnings || []), 'No "Competitors" tab with Firm/Name and Domain columns found; add competitors by hand.'];
-		F.tags = w.tags || {};
-		const tagged = Object.keys(F.tags).length, kw = Object.values(F.tags).filter((t) => t.keyword).length;
-		const matched = F.mode === "update" ? Object.keys(F.tags).filter((p) => F.existingPrompts.includes(p)).length : null;
-		F.file = { name: file.name, prompts: w.prompts?.length || 0, kw, tagged, matched, competitors: w.competitors ? lines(w.competitors).length : 0 };
-		F.warnings = w.competitors ? w.warnings : F.warnings;
+		if (!F.slugTouched) F.slug = slugify(F.name);
+		const have = lines(F.prompts);
+		F.filePrompts = F.scan.items.map((x) => x.text).filter((t) => !have.some((p) => same(p, t)));
+		F.prompts = [...have, ...F.filePrompts].join("\n");
+	}
+	if (w.competitors?.length) {
+		const m = mergeCompetitors(F.competitors, w.competitors);
+		F.competitors = m.text;
+		F.fileComps = m.added;
+	}
+	// Tags are keyed by the exact stored wording, which may differ from the sheet's in capitals.
+	const stored = create ? lines(F.prompts) : [...F.existingPrompts, ...F.archivedPrompts];
+	for (const [text, t] of Object.entries(promptTags(F.book, F.scan))) F.tags[stored.find((p) => same(p, text)) || text] = t;
+	F.warnings = w.warnings;
+	const n = F.scan.items.length, kw = Object.values(F.tags).filter((t) => t.keyword).length;
+	const fresh = F.scan.items.filter((x) => !promptStatus(x.text)).length;
+	F.up = { ...F.up, state: "done", warn: !n, summary: `Read ${plural(n, "prompt")} (${kw} with a keyword) and ${plural(w.competitors?.length || 0, "competitor")}. ${create ? "They're in the form below; nothing is saved until you add the client." : `${fresh} new for this client. Nothing is saved until you save.`}` };
+}
+/** Why a prompt in the file isn't new for this form ("" when it is). */
+function promptStatus(text) {
+	if (F.mode === "create") return F.filePrompts.includes(text) ? "" : "Already typed";
+	if (F.existingPrompts.some((p) => same(p, text))) return "Already tracked";
+	if (F.archivedPrompts.some((p) => same(p, text))) return "Removed earlier; restore it on the client page";
+	return "";
+}
+
+async function readWorkbook(file) {
+	const form = F, token = (F.token = {});
+	const current = () => F === form && F.token === token && $("cf");
+	const book = await openWithProgress(file, (up) => { if (current()) { F.up = up; paintUpload(); } });
+	if (!book || !current()) return;
+	try {
+		collect(); // what was typed while the file was opening
+		const scan = scanList(book, "prompts");
+		Object.assign(F, { book, scan });
+		F.up = { name: file.name, size: file.size };
+		applyFile();
 		renderClientForm();
 	} catch (err) {
-		toast(`Couldn't read the workbook: ${err.message}`);
+		F.up = { state: "error", name: file.name, size: file.size, message: `Something in this file couldn't be understood (${err.message}). Your form is unchanged where possible; check it before saving.` };
+		renderClientForm();
+	}
+}
+function uploadCard() {
+	return `${uploadHtml("cf-file", F.up, { label: "Choose a file or drop it here", hint: "Prompt library workbook, or any sheet with a Prompt column (.xlsx, .xls, .csv, .txt)", accept: SHEET_ACCEPT })}
+		${F.scan && F.up?.state !== "busy" ? `${F.up?.state === "error" ? `<div class="up-warn">The earlier file is still in the form:</div>` : ""}${reviewHtml(F.scan, promptStatus)}
+			${F.mode === "update" && F.scan.items.some((x) => !promptStatus(x.text)) ? `<label class="chk-inline"><input type="checkbox" id="f-addnew" ${F.addNew ? "checked" : ""}>Add the ${plural(F.scan.items.filter((x) => !promptStatus(x.text)).length, "new prompt")} to this client when I save (scraped from the next run)</label>` : ""}
+			${F.kept?.length ? `<div class="up-warn">Kept what you had typed for: ${esc(F.kept.join(", "))}.</div>` : ""}
+			${F.warnings.map((w) => `<div class="up-warn">${esc(w)}</div>`).join("")}` : ""}`;
+}
+function paintUpload() {
+	const box = $("cf-upload");
+	if (!box) return;
+	box.innerHTML = uploadCard();
+	bindUpload(box, "cf-file", readWorkbook, () => { collect(); undoFile(); Object.assign(F, { up: null, book: null, scan: null, token: null }); renderClientForm(); });
+	if (F.scan) bindReview(box, F.book, F.scan, (scan) => { collect(); F.scan = scan; applyFile(); renderClientForm(); });
+	$("f-addnew")?.addEventListener("change", (e) => { F.addNew = e.target.checked; });
+}
+
+// ---------- logo ----------
+function logoHtml() {
+	const src = F.logo?.url || (F.logoRemoved ? "" : F.icon);
+	const initials = (F.name || "?").split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
+	return `<div class="logo-row"><div class="logo-tile ${src ? "" : "initials"}">${src ? `<img src="${esc(src)}" alt="Client logo">` : esc(initials)}</div>
+		<div class="logo-up">${uploadHtml("cf-logo", F.logoUp, { label: src ? "Replace the logo" : "Choose a logo or drop it here", hint: "Square works best. PNG, SVG, JPG or WebP, at least 128 px", accept: LOGO_ACCEPT, again: "Choose another" })}
+		${F.icon && !F.logoUp ? (F.logoRemoved ? `<p class="muted">The logo is removed when you save. <button class="linkbtn" type="button" id="logo-undo">Keep it</button></p>` : `<button class="linkbtn danger" type="button" id="logo-remove">Remove the current logo</button>`) : ""}</div></div>`;
+}
+function paintLogo() {
+	const box = $("cf-logobox");
+	if (!box) return;
+	box.innerHTML = logoHtml();
+	bindUpload(box, "cf-logo", pickLogo, () => { F.logoToken = null; F.logo = null; F.logoUp = null; paintLogo(); });
+	$("logo-remove")?.addEventListener("click", () => { F.logoRemoved = true; paintLogo(); });
+	$("logo-undo")?.addEventListener("click", () => { F.logoRemoved = false; paintLogo(); });
+}
+async function pickLogo(file) {
+	const form = F, token = (F.logoToken = {}), base = { name: file.name, size: file.size };
+	F.logo = null;
+	F.logoUp = { ...base, state: "busy", stage: "Checking the image" };
+	paintLogo();
+	const [r] = await Promise.all([prepareLogo(file).catch((err) => ({ error: err.message })), new Promise((done) => setTimeout(done, 350))]);
+	if (F !== form || F.logoToken !== token) return;
+	F.logo = r.error ? null : r;
+	F.logoRemoved = false;
+	F.logoUp = r.error ? { ...base, state: "error", message: r.error } : { ...base, state: "done", summary: r.summary };
+	paintLogo();
+}
+/** Uploads or removes the logo for a saved client. → "" or why it failed (the form then offers a retry). */
+async function storeLogo(slug) {
+	if (!F.logo && !(F.logoRemoved && F.icon)) return "";
+	const base = { name: F.logoUp?.name || "Logo", size: F.logoUp?.size };
+	const show = (up) => { F.logoUp = up; paintLogo(); };
+	try {
+		if (F.logo) show({ ...base, state: "busy", stage: "Uploading the logo", pct: 0 });
+		const res = await saveLogo(slug, F.logo, (pct) => show({ ...base, state: "busy", stage: "Uploading the logo", pct }));
+		F.icon = res.icon_url || "";
+		Object.assign(F, { logo: null, logoUp: null, logoRemoved: false });
+		return "";
+	} catch (err) {
+		if (F.logo) show({ ...base, state: "done", summary: "Not uploaded yet. Save again to retry, or choose another image." });
+		return err.message;
 	}
 }
 
@@ -198,7 +311,12 @@ async function openClientForm(slug) {
 	if (!res) return;
 	if (res.error) { toast(errText(res.error)); location.hash = ""; return; }
 	F = formFromClient(res.client);
+	// A logo that didn't upload while the client was being added is still here to retry.
+	if (LOGO_RETRY?.slug === slug) Object.assign(F, { logo: LOGO_RETRY.logo, logoUp: LOGO_RETRY.logoUp });
+	const retry = LOGO_RETRY?.slug === slug && LOGO_RETRY.why;
+	LOGO_RETRY = null;
 	renderClientForm();
+	if (retry) $("cf-err").textContent = `The client was added, but the logo wasn't saved: ${retry}`;
 }
 
 const opt = (v, label, cur) => `<option value="${esc(v)}" ${String(v) === String(cur) ? "selected" : ""}>${esc(label)}</option>`;
@@ -213,7 +331,7 @@ function compCatsHtml() {
 function tagPreview() {
 	const ps = lines(F.prompts);
 	if (!ps.length || !Object.keys(F.tags).length) return "";
-	return `<details class="preview"><summary>Preview prompt tags from the workbook (${ps.filter((p) => F.tags[p]).length} of ${ps.length} prompts tagged)</summary>
+	return `<details class="preview"><summary>Preview keywords and tags from the sheet (${ps.filter((p) => F.tags[p]).length} of ${ps.length} prompts tagged)</summary>
 		<div class="scroll"><table><thead><tr><th>ID</th><th>Prompt</th><th>Keyword</th><th>Offering</th><th>Stage</th><th>Type</th></tr></thead><tbody>
 		${ps.map((p) => { const t = F.tags[p] || {}; return `<tr><td class="muted">${esc(t.id || "")}</td><td>${esc(p)}</td><td>${esc(t.keyword || "")}${t.keywords?.length > 1 ? `<div class="muted">+${t.keywords.length - 1} more</div>` : ""}</td><td>${esc(t.offering || "")}</td><td>${esc(t.stage || "")}</td><td>${esc(t.prompt_type || "")}</td></tr>`; }).join("")}
 		</tbody></table></div></details>`;
@@ -221,17 +339,19 @@ function tagPreview() {
 
 function renderClientForm() {
 	const create = F.mode === "create";
-	const f = F.file;
 	$("app").innerHTML = `
 	<div class="topline"><h1><a href="${create ? "#" : `#client=${encodeURIComponent(F.slug)}`}" class="back" aria-label="Back">${icon('<path d="M15 18l-6-6 6-6"/>')}</a>${create ? "Add a client" : `Edit ${esc(F.name)}`}</h1>
 		<div class="actions">${themeBtn()}</div></div>
 	<form id="cf" class="cf" novalidate>
 	<div class="card">
-		<h2 class="card-h">${create ? "Start from the prompt workbook" : "Update from the prompt workbook"}</h2>
-		<p class="muted">Upload the client's prompt library workbook (.xlsx). ${create ? "It fills the business details, approved prompts with their tags and keywords, and competitors." : "It refreshes competitors and the tags of prompts this client already has (add new prompts on the client page)."} Check everything below before saving.</p>
-		<label class="upload"><input type="file" id="cf-file" accept=".xlsx,.xls"><span>${f ? `Replace workbook` : "Choose workbook"}</span></label>
-		${f ? `<div class="file-sum"><b>${esc(f.name)}</b>: ${create ? `${f.prompts} prompts (${f.kw} with keywords), ` : `tags for ${f.matched} of this client's prompts, `}${f.competitors} competitors.</div>` : ""}
-		${F.warnings.length ? `<ul class="warn-list">${F.warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul>` : ""}
+		<h2 class="card-h">${create ? "Start from the client's sheet" : "Update from the client's sheet"}</h2>
+		<p class="muted">${create ? "The prompt library workbook fills the business details, prompts with their keywords, and competitors. A plain list of prompts works too." : "New prompts are added, prompts already tracked get the sheet's keywords and tags, and competitors are added."} What you typed yourself is never replaced.</p>
+		<div id="cf-upload"></div>
+	</div>
+
+	<div class="card"><h2 class="card-h">Logo</h2>
+		<p class="muted">Shown at the top left of the client's dashboard, on a white tile.</p>
+		<div id="cf-logobox"></div>
 	</div>
 
 	<div class="card"><h2 class="card-h">Client</h2><div class="fgrid">
@@ -246,10 +366,10 @@ function renderClientForm() {
 		<label class="chk-inline"><input type="checkbox" id="f-active" ${F.active ? "checked" : ""}>Include in the Monday scrape now (usually left off until the client is ready)</label>` : ""}
 	</div></div>
 
-	${create ? `<div class="card"><h2 class="card-h">Prompts <span class="muted">${lines(F.prompts).length}</span></h2>
+	${create ? `<div class="card"><h2 class="card-h">Prompts <span class="muted" id="p-count">${lines(F.prompts).length}</span></h2>
 		<p class="muted">One per line, as the client's customers would ask (max 500 characters each). Only prompts the client approved.</p>
 		<label class="fld"><span class="sr">Prompts</span><textarea id="f-prompts" rows="8">${esc(F.prompts)}</textarea></label>
-		${tagPreview()}</div>` : `<div class="card"><h2 class="card-h">Prompts</h2><p class="muted">${F.promptCount} active prompts. Add or remove them on the <a href="#client=${encodeURIComponent(F.slug)}">client page</a>.</p>${f && f.matched ? `<p class="muted">The workbook's tags for ${f.matched} matching prompts will be saved.</p>` : ""}</div>`}
+		<div id="tag-preview">${tagPreview()}</div></div>` : `<div class="card"><h2 class="card-h">Prompts</h2><p class="muted">${F.promptCount} active prompts. Add or remove them on the <a href="#client=${encodeURIComponent(F.slug)}">client page</a>, or add new ones from a sheet above.</p></div>`}
 
 	<div class="card"><h2 class="card-h">Competitors the client named</h2>
 		<p class="muted">One per line: <code>Name | website(s) | other spellings</code>. Spellings must be distinctive, because they're matched anywhere in an answer.${F.found ? ` ${F.found} competitors found in the answers are kept automatically.` : ""}</p>
@@ -267,7 +387,7 @@ function renderClientForm() {
 			<span class="hint">Site types: ${SITE_TYPES.map(esc).join(" · ")}</span></label>
 		<div class="fld wide"><span>Competitor categories (citations in these count as competitor sites)</span><div class="chk-row" id="f-compcats">${compCatsHtml()}</div></div>
 		<label class="fld wide">Notes (context for the weekly analysis)<textarea id="f-notes" rows="5">${esc(F.notes)}</textarea></label>
-		<div class="fld wide"><label class="chk-inline"><input type="checkbox" id="f-setcol" ${F.setColours ? "checked" : ""}>Set dashboard colours (the logo is added with <code>scripts/brand.ts</code>)</label>
+		<div class="fld wide"><label class="chk-inline"><input type="checkbox" id="f-setcol" ${F.setColours ? "checked" : ""}>Set dashboard colours</label>
 			${F.setColours ? `<div class="colours"><label class="chk-inline"><input type="color" id="f-primary" value="${esc(F.primary)}">Primary ${esc(F.primary)}</label><label class="chk-inline"><input type="color" id="f-accent" value="${esc(F.accent)}">Accent ${esc(F.accent)}</label></div>` : ""}</div>
 	</div></div>
 
@@ -296,7 +416,7 @@ function collect() {
 function payload() {
 	const create = F.mode === "create";
 	const prompts = lines(F.prompts);
-	const tags = Object.fromEntries(Object.entries(F.tags).filter(([p]) => (create ? prompts : F.existingPrompts).includes(p)));
+	const tags = Object.fromEntries(Object.entries(F.tags).filter(([p]) => (create ? prompts : [...F.existingPrompts, ...F.archivedPrompts]).includes(p)));
 	const cats = lines(F.categories).map((l) => { const [name, type] = l.split("|").map((x) => x.trim()); return { name, site_type: SITE_TYPES.find((t) => t.toLowerCase() === String(type || "").toLowerCase()) || type || "" }; });
 	return {
 		slug: F.slug.trim(), name: F.name.trim(), domain: F.domain.trim(), aliases: list(F.aliases), location_code: F.location_code, language_code: F.language_code,
@@ -321,11 +441,15 @@ function bindClientForm() {
 		try { localStorage.setItem("aeo-dash-theme", next); } catch {}
 		renderClientForm();
 	});
-	$("cf-file").addEventListener("change", (e) => { const file = e.target.files?.[0]; if (file) { collect(); readWorkbook(file); } });
+	paintUpload();
+	paintLogo();
 	if (F.mode === "create") {
 		$("f-name").addEventListener("input", (e) => { if (!F.slugTouched) $("f-slug").value = slugify(e.target.value); });
 		$("f-slug").addEventListener("input", () => { F.slugTouched = true; });
-		$("f-prompts").addEventListener("change", () => { collect(); renderClientForm(); });
+		// Only the count and preview: rebuilding the page here would swallow the click that left the box
+		// (such as one on "Choose a file").
+		$("f-prompts").addEventListener("input", (e) => { F.prompts = e.target.value; $("p-count").textContent = lines(F.prompts).length; });
+		$("f-prompts").addEventListener("change", () => { $("tag-preview").innerHTML = tagPreview(); });
 	}
 	$("f-cats").addEventListener("change", () => { collect(); $("f-compcats").innerHTML = compCatsHtml(); bindCompCats(); });
 	$("f-setcol").addEventListener("change", () => { collect(); renderClientForm(); });
@@ -342,15 +466,41 @@ function bindClientForm() {
 		if (F.mode === "create" && !body.prompts.length) return err("Add at least one prompt.");
 		const badCat = body.profile.client_categories?.find((c) => !SITE_TYPES.includes(c.site_type));
 		if (badCat) return err(`"${badCat.name}" needs a site type from the list (e.g. Local Services).`);
-		$("cf-save").disabled = true;
+		if (F.up?.state === "busy" || F.logoUp?.state === "busy") return err("Wait for the file to finish loading, then save.");
+		const btn = $("cf-save"), label = btn.textContent;
+		const step = (t) => { btn.innerHTML = `<span class="spin"></span>${esc(t)}`; };
+		const stop = (m) => { btn.disabled = false; btn.textContent = label; if (m) err(m); };
+		$("cf-err").textContent = "";
+		btn.disabled = true;
+
+		const fresh = F.mode === "update" && F.addNew && F.scan ? F.scan.items.map((x) => x.text).filter((t) => !promptStatus(t)) : [];
+		if (fresh.length) {
+			step(`Adding ${plural(fresh.length, "prompt")}…`);
+			const r = await call("admin_prompts", { p_slug: F.slug, p_action: "add", p_prompts: fresh });
+			if (!r) return;
+			if (r.error) return stop(`The new prompts weren't added and nothing was saved: ${errText(r.error)}`);
+			F.existingPrompts.push(...fresh);
+			F.promptCount = r.prompts ?? F.existingPrompts.length;
+			body.prompt_tags = payload().prompt_tags;
+		}
+		step(F.mode === "create" ? "Adding the client…" : "Saving…");
 		const res = await call("admin_save_client", { p_mode: F.mode, p_client: body });
-		$("cf-save").disabled = false;
 		if (!res) return;
-		if (res.error) return err(res.error === "competitor" ? `Competitor "${res.name}" is too short.` : errText(res.error));
+		if (res.error) return stop(`${fresh.length ? `${plural(fresh.length, "prompt")} added, but the other details weren't saved: ` : ""}${res.error === "competitor" ? `Competitor "${res.name}" is too short.` : errText(res.error)}`);
+		if (F.logo) step("Uploading the logo…");
+		const logoErr = await storeLogo(res.slug);
 		if (F.mode === "create") {
 			showPassword(res.username, res.password);
-			toast(`${body.name} added`);
-		} else toast("Saved");
+			toast(logoErr ? `${body.name} added, but the logo wasn't saved` : `${body.name} added with ${plural(body.prompts.length, "prompt")}`);
+			if (logoErr) {
+				LOGO_RETRY = { slug: res.slug, logo: F.logo, logoUp: F.logoUp, why: logoErr };
+				location.hash = `#edit=${encodeURIComponent(res.slug)}`;
+				return;
+			}
+		} else {
+			if (logoErr) return stop(`Everything else is saved, but the logo wasn't: ${logoErr}`);
+			toast(fresh.length ? `Saved, ${plural(fresh.length, "prompt")} added` : "Saved");
+		}
 		location.hash = `#client=${encodeURIComponent(res.slug)}`;
 	});
 }
