@@ -24,6 +24,7 @@ const list = (s) => String(s || "").split(/[,\n]/).map((x) => x.trim()).filter(B
 const lines = (s) => String(s || "").split("\n").map((x) => x.trim()).filter(Boolean);
 
 let F = null; // form state
+let KW_RETRY = null; // { slug, text, why } from a client that was added without its AI Overview keywords (used by admin.js)
 let LOGO_RETRY = null; // { slug, logo, logoUp, why } from a client that was added without its logo
 
 function blankForm() {
@@ -33,6 +34,8 @@ function blankForm() {
 		// The uploaded sheet: its state, tabs and prompt list, and what it put in the form (so a new
 		// version replaces that and nothing else).
 		up: null, book: null, scan: null, filled: {}, filePrompts: [], fileComps: [], warnings: [], addNew: true, existingPrompts: [], archivedPrompts: [],
+		// Google AI Overview (create only): keywords, the Monday switch, and the sheet they came from.
+		aio: "", aioActive: false, aioUp: null, aioBook: null, aioScan: null, aioAdded: [],
 		icon: "", logo: null, logoUp: null, logoRemoved: false };
 }
 
@@ -45,7 +48,7 @@ function formFromClient(c) {
 		notes: p.notes || "", legacy_names: (p.legacy_names || []).join(", "), sentiment_labels: (p.sentiment_labels || []).join(", "),
 		categories: (p.client_categories || []).filter((x) => x.name !== "Other").map((x) => `${x.name} | ${x.site_type}`).join("\n"),
 		competitor_categories: p.competitor_categories || [], setColours: !!(p.branding?.primary), primary: p.branding?.primary || "#1f4fd1", accent: p.branding?.accent || "#f5a623",
-		found: c.found_competitors || 0, promptCount: c.prompts.length, existingPrompts: [...c.prompts], archivedPrompts: [...(c.archived_prompts || [])],
+		found: c.found_competitors || 0, promptCount: c.prompts.length, aioTotal: (c.aio_keywords || []).length, aioActive: !!c.aio_active, existingPrompts: [...c.prompts], archivedPrompts: [...(c.archived_prompts || [])],
 		icon: /^https:\/\//.test(p.branding?.icon_url || "") ? p.branding.icon_url : "" };
 }
 
@@ -257,6 +260,58 @@ function paintUpload() {
 	$("f-addnew")?.addEventListener("change", (e) => { F.addNew = e.target.checked; });
 }
 
+// ---------- Google AI Overview keywords (adding a client) ----------
+const aioLines = () => lines(F.aio).map(clean).filter((k, i, a) => k && a.findIndex((x) => same(x, k)) === i);
+/** Puts a sheet's keywords in the box, replacing only what the previous sheet put there. */
+function applyAioScan(scan) {
+	const typed = lines($("f-aio").value).filter((k) => !F.aioAdded.includes(k));
+	F.aioScan = scan;
+	F.aioAdded = (scan?.items || []).map((x) => x.text).filter((t) => !typed.some((k) => same(k, t)));
+	F.aio = $("f-aio").value = [...typed, ...F.aioAdded].join("\n");
+}
+/** Keywords in the client's own sheet that aren't in the box. Offered, never added unasked. */
+function workbookKeywords() {
+	const scan = F.book && scanList(F.book, "keywords");
+	const have = aioLines();
+	return scan && !scan.guessed ? { scan, fresh: scan.items.map((x) => x.text).filter((t) => !have.some((k) => same(k, t))) } : null;
+}
+function paintAio() {
+	const box = $("aio-upload");
+	if (!box) return;
+	const wk = workbookKeywords(), s = F.aioScan, n = aioLines().length;
+	box.innerHTML = `${wk?.fresh.length ? `<div class="aio-copy"><button class="btn" type="button" id="aio-copy">Copy ${plural(wk.fresh.length, "keyword")} from ${esc(F.book.name)}</button><span class="muted">From ${wk.scan.column ? `the "${esc(wk.scan.column)}" column` : "the sheet"}${wk.scan.tabName ? ` of the "${esc(wk.scan.tabName)}" tab` : ""}.</span></div>` : ""}
+		${uploadHtml("cf-aio", F.aioUp, { label: "Upload a sheet of keywords", hint: "Any sheet with a Keyword column (.xlsx, .xls, .csv, .txt)", accept: SHEET_ACCEPT })}
+		${s && F.aioUp?.state !== "busy" ? `${F.aioUp?.state === "error" ? `<div class="up-warn">The earlier sheet is still in the box:</div>` : ""}${reviewHtml(s, (t) => (F.aioAdded.includes(t) ? "" : "Already typed"))}` : ""}`;
+	$("aio-count").textContent = n;
+	$("aio-cost").textContent = n ? `About $${aioCost(n).toFixed(2)} each Monday for ${plural(n, "keyword")}.` : "Add keywords first.";
+	const done = (scan) => { applyAioScan(scan); Object.assign(F.aioUp, { state: "done", warn: !scan.items.length, summary: scan.items.length ? "The keywords are in the box above; nothing is saved until you add the client." : "Read, but nothing could be taken from it." }); paintAio(); };
+	bindUpload(box, "cf-aio", async (file) => {
+		const form = F, token = (F.aioToken = {}), current = () => F === form && F.aioToken === token && $("aio-upload");
+		const book = await openWithProgress(file, (up) => { if (current()) { F.aioUp = up; paintAio(); } });
+		if (!book || !current()) return;
+		F.aioBook = book;
+		F.aioUp = { name: file.name, size: file.size };
+		done(scanList(book, "keywords"));
+	}, () => { applyAioScan(null); Object.assign(F, { aioToken: null, aioUp: null, aioBook: null }); paintAio(); });
+	if (s) bindReview(box, F.aioBook, s, (scan) => { F.aioUp = { name: F.aioBook.name, size: F.aioBook.size }; done(scan); });
+	$("aio-copy")?.addEventListener("click", () => { F.aio = $("f-aio").value = [...lines(F.aio), ...wk.fresh].join("\n"); paintAio(); });
+}
+/** Saves the keywords, then the Monday switch, for a client that was just added. → "" or what failed. */
+async function storeAio(slug, keywords, monday) {
+	if (!keywords.length) return "";
+	const res = await call("admin_keywords", { p_slug: slug, p_action: "add", p_keywords: keywords });
+	if (!res || res.error) {
+		const why = errText(res?.error || "session");
+		KW_RETRY = { slug, text: keywords.join("\n"), why: `The client was added, but these keywords weren't saved${monday ? " and the Monday AI Overview switch is still off" : ""}: ${why} Press "Add keywords" to try again.` };
+		return "the AI Overview keywords weren't saved";
+	}
+	if (!monday) return "";
+	const on = await call("admin_set_client_aio", { p_slug: slug, p_enabled: true });
+	if (on && !on.error) return "";
+	KW_RETRY = { slug, text: "", why: `The keywords are saved, but the Monday AI Overview switch couldn't be turned on: ${errText(on?.error || "session")} Turn it on here.` };
+	return "the Monday AI Overview switch wasn't turned on";
+}
+
 // ---------- logo ----------
 function logoHtml() {
 	const src = F.logo?.url || (F.logoRemoved ? "" : F.icon);
@@ -371,6 +426,12 @@ function renderClientForm() {
 		<label class="fld"><span class="sr">Prompts</span><textarea id="f-prompts" rows="8">${esc(F.prompts)}</textarea></label>
 		<div id="tag-preview">${tagPreview()}</div></div>` : `<div class="card"><h2 class="card-h">Prompts</h2><p class="muted">${F.promptCount} active prompts. Add or remove them on the <a href="#client=${encodeURIComponent(F.slug)}">client page</a>, or add new ones from a sheet above.</p></div>`}
 
+	${create ? `<div class="card"><div class="sec-title"><h2 class="card-h">Google AI Overview keywords <span class="muted" id="aio-count">0</span></h2>
+			<label class="switch"><input type="checkbox" id="f-aio-on" ${F.aioActive ? "checked" : ""}><span class="track"></span><span>Monday AI Overview</span></label></div>
+		<p class="muted">Optional. Keywords as people type them into Google, one per line. They're tracked separately from the prompts. The Monday switch also needs weekly scraping to be on for all clients. <span id="aio-cost"></span></p>
+		<label class="fld"><span class="sr">Google AI Overview keywords</span><textarea id="f-aio" rows="5" placeholder="conveyancing solicitor riverton">${esc(F.aio)}</textarea></label>
+		<div id="aio-upload"></div></div>` : `<div class="card"><h2 class="card-h">Google AI Overview keywords</h2><p class="muted">${plural(F.aioTotal, "active keyword")}, Monday AI Overview ${F.aioActive ? "on" : "off"}. Manage them on the <a href="#client=${encodeURIComponent(F.slug)}">client page</a>.</p></div>`}
+
 	<div class="card"><h2 class="card-h">Competitors the client named</h2>
 		<p class="muted">One per line: <code>Name | website(s) | other spellings</code>. Spellings must be distinctive, because they're matched anywhere in an answer.${F.found ? ` ${F.found} competitors found in the answers are kept automatically.` : ""}</p>
 		<label class="fld"><span class="sr">Competitors</span><textarea id="f-comps" rows="6" placeholder="Moore & Quinn Solicitors | moorequinn.ie | Moore and Quinn">${esc(F.competitors)}</textarea></label>
@@ -407,6 +468,7 @@ function collect() {
 		include_openai: $("f-openai").checked, competitors: v("f-comps"), business_type: v("f-btype"), legacy_names: v("f-legacy"), offerings: v("f-offer"),
 		sentiment_labels: v("f-labels"), categories: v("f-cats"), notes: v("f-notes"), setColours: $("f-setcol").checked });
 	if ($("f-prompts")) F.prompts = v("f-prompts");
+	if ($("f-aio")) { F.aio = v("f-aio"); F.aioActive = $("f-aio-on").checked; }
 	if ($("f-user")) F.username = v("f-user");
 	if ($("f-active")) F.active = $("f-active").checked;
 	if ($("f-primary")) { F.primary = v("f-primary"); F.accent = v("f-accent"); }
@@ -443,12 +505,15 @@ function bindClientForm() {
 	});
 	paintUpload();
 	paintLogo();
+	paintAio();
 	if (F.mode === "create") {
 		$("f-name").addEventListener("input", (e) => { if (!F.slugTouched) $("f-slug").value = slugify(e.target.value); });
 		$("f-slug").addEventListener("input", () => { F.slugTouched = true; });
 		// Only the count and preview: rebuilding the page here would swallow the click that left the box
 		// (such as one on "Choose a file").
 		$("f-prompts").addEventListener("input", (e) => { F.prompts = e.target.value; $("p-count").textContent = lines(F.prompts).length; });
+		$("f-aio").addEventListener("input", (e) => { F.aio = e.target.value; $("aio-count").textContent = aioLines().length; });
+		$("f-aio").addEventListener("change", () => setTimeout(paintAio, 250)); // after the click that left the box
 		$("f-prompts").addEventListener("change", () => { $("tag-preview").innerHTML = tagPreview(); });
 	}
 	$("f-cats").addEventListener("change", () => { collect(); $("f-compcats").innerHTML = compCatsHtml(); bindCompCats(); });
@@ -466,7 +531,11 @@ function bindClientForm() {
 		if (F.mode === "create" && !body.prompts.length) return err("Add at least one prompt.");
 		const badCat = body.profile.client_categories?.find((c) => !SITE_TYPES.includes(c.site_type));
 		if (badCat) return err(`"${badCat.name}" needs a site type from the list (e.g. Local Services).`);
-		if (F.up?.state === "busy" || F.logoUp?.state === "busy") return err("Wait for the file to finish loading, then save.");
+		const keywords = F.mode === "create" ? aioLines() : [];
+		if (keywords.some((k) => k.length > LIMIT.keywords)) return err(`AI Overview: ${ERRORS.kw_too_long}`);
+		if (keywords.length > 500) return err(`AI Overview: ${ERRORS.kw_too_many} This list has ${keywords.length}.`);
+		if (F.mode === "create" && F.aioActive && !keywords.length) return err("Add at least one AI Overview keyword, or turn the Monday AI Overview switch off.");
+		if (F.up?.state === "busy" || F.aioUp?.state === "busy" || F.logoUp?.state === "busy") return err("Wait for the file to finish loading, then save.");
 		const btn = $("cf-save"), label = btn.textContent;
 		const step = (t) => { btn.innerHTML = `<span class="spin"></span>${esc(t)}`; };
 		const stop = (m) => { btn.disabled = false; btn.textContent = label; if (m) err(m); };
@@ -487,11 +556,14 @@ function bindClientForm() {
 		const res = await call("admin_save_client", { p_mode: F.mode, p_client: body });
 		if (!res) return;
 		if (res.error) return stop(`${fresh.length ? `${plural(fresh.length, "prompt")} added, but the other details weren't saved: ` : ""}${res.error === "competitor" ? `Competitor "${res.name}" is too short.` : errText(res.error)}`);
+		if (keywords.length) step(`Adding ${plural(keywords.length, "keyword")}…`);
+		const aioErr = await storeAio(res.slug, keywords, F.aioActive);
 		if (F.logo) step("Uploading the logo…");
 		const logoErr = await storeLogo(res.slug);
 		if (F.mode === "create") {
 			showPassword(res.username, res.password);
-			toast(logoErr ? `${body.name} added, but the logo wasn't saved` : `${body.name} added with ${plural(body.prompts.length, "prompt")}`);
+			const failed = [aioErr, logoErr && "the logo wasn't saved"].filter(Boolean);
+			toast(failed.length ? `${body.name} added, but ${failed.join(" and ")}` : `${body.name} added with ${plural(body.prompts.length, "prompt")}${keywords.length ? ` and ${plural(keywords.length, "AI Overview keyword")}` : ""}`);
 			if (logoErr) {
 				LOGO_RETRY = { slug: res.slug, logo: F.logo, logoUp: F.logoUp, why: logoErr };
 				location.hash = `#edit=${encodeURIComponent(res.slug)}`;

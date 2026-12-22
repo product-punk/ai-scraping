@@ -395,7 +395,7 @@ async function openClient(slug, { quiet = false } = {}) {
 	if (res.error) { toast(errText(res.error)); location.hash = ""; return; }
 	if (CLIENT?.client.slug !== slug) {
 		Object.assign(CV, { q: "", sel: new Set(), edit: null, showRemoved: false });
-		Object.assign(KV, { q: "", sel: new Set(), showRemoved: false });
+		Object.assign(KV, { q: "", sel: new Set(), showRemoved: false, note: "" });
 		Object.assign(SHEETS, { prompts: null, keywords: null });
 		Object.assign(OV, { view: "relevance", q: "", sel: new Set() });
 		Object.assign(XV, { scope: "latest", cat: "", source: "cited", busy: false });
@@ -431,6 +431,7 @@ function renderClient() {
 
 	// The page is rebuilt on every change and while a run is polled: keep text that isn't added yet.
 	const drafts = ["add-text", "add-kw", "k-text"].map((id) => [id, $(id)?.value || ""]);
+	if (KW_RETRY?.slug === c.slug) { KV.note = KW_RETRY.why; drafts[2][1] ||= KW_RETRY.text; KW_RETRY = null; }
 	$("app").innerHTML = `
 	<div class="topline"><h1><a href="#" class="back" aria-label="Back to all clients">${icon('<path d="M15 18l-6-6 6-6"/>')}</a>${esc(c.name)}<small>${esc(c.domain)}</small></h1>
 		<div class="actions"><a class="btn" href="#edit=${encodeURIComponent(c.slug)}">Edit details</a><button class="icon-btn" id="refresh" type="button" title="Reload">${icon('<path d="M21 12a9 9 0 1 1-2.6-6.4M21 3v6h-6"/>')}<span>Refresh</span></button>${themeBtn()}</div></div>
@@ -540,6 +541,7 @@ function keywordsCard(active) {
 		<p class="muted">Keywords as people type them into Google. Each run checks every keyword in ${esc(REGIONS[c.location_code] || c.location_code)}: whether Google shows an AI Overview, whether ${esc(c.name)} is named or cited in it, and ${esc(c.name)}'s organic rank. ${esc(mondayNote)}</p>
 		<div class="kw-run"><button class="btn solid" id="k-run" type="button" ${active || !all.length ? "disabled" : ""}>${active ? "Run in progress" : "Run AI Overview now"}</button>
 			<span class="muted">All ${all.length} keywords, about <b>$${aioCost(all.length).toFixed(2)}</b>. Runs even when the Monday switches are off.</span></div>
+		${KV.note ? `<div class="up-err" role="alert" id="k-note">${esc(KV.note)}</div>` : ""}
 		<form id="k-form" class="add-form">
 			<label class="fld grow">Add keywords (one per line)<textarea id="k-text" rows="3" placeholder="conveyancing solicitor riverton"></textarea></label>
 			<div class="form-actions"><button type="submit" class="btn solid">Add keywords</button></div>
@@ -630,7 +632,7 @@ async function keywordAction(action, keywords) {
 	if (res.skipped?.length) parts.push(`${res.skipped.length} already there`);
 	toast(parts.join(", ") || "No change");
 	KV.sel.clear();
-	if (action === "add") $("k-text").value = "";
+	if (action === "add") { $("k-text").value = ""; KV.note = ""; }
 	openClient(CLIENT.client.slug, { quiet: true });
 }
 
@@ -644,7 +646,7 @@ function bindKeywords() {
 		const res = await call("admin_set_client_aio", { p_slug: slug, p_enabled: want });
 		if (!res) return;
 		if (res.error) toast(errText(res.error));
-		else toast(`${slug}: Monday AI Overview ${want ? "on" : "off"}`);
+		else { KV.note = ""; toast(`${slug}: Monday AI Overview ${want ? "on" : "off"}`); }
 		const c = (DATA.clients || []).find((x) => x.slug === slug);
 		if (c && !res.error) c.aio_active = want;
 		openClient(slug, { quiet: true });
